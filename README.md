@@ -195,7 +195,7 @@ scripts/build-binary.sh                        # standalone macOS binaries + SHA
 scripts/check.sh                               # typecheck, read-only guard, tests, UI build (--fast: skip tests and build)
 ```
 
-`npm start` keeps running in the foreground; stop it with Ctrl-C. `tracon start --no-open` skips opening the browser.
+`npm start` keeps running in the foreground; stop it with Ctrl-C. `tracon start` opens the browser with `open` on macOS and `xdg-open` on Linux; `--no-open` skips it.
 
 **`tracon` on PATH**: `cd packages/tracon-cli && npm link` puts a `tracon` command (a symlink to this checkout) in npm's global bin, so `tracon status` works from any directory. `npm unlink -g tracon-cli` removes it.
 

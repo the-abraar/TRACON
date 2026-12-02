@@ -1,5 +1,5 @@
 // Terminal Flight Deck: polls a running engine and redraws. No dependencies, plain ANSI.
-import { spawn } from "node:child_process";
+import { openUrl } from "./open.js";
 import { alertLines, flightRow, HEAD, row, summary, traceLine } from "./view.js";
 
 const ESC = "\x1b[";
@@ -60,7 +60,7 @@ export function runTui(base) {
     else if (key === `${ESC}A`) sel = Math.max(0, sel - 1);
     else if (key === `${ESC}B`) sel = Math.min(flights.length - 1, sel + 1);
     else if (key === "\r") trace = trace ? undefined : { callsign: "", nodes: [] };
-    else if (key === "w" && process.platform === "darwin") spawn("open", [base], { stdio: "ignore", detached: true }).unref();
+    else if (key === "w") openUrl(base);
     else return;
     load();
   });

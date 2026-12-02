@@ -2,11 +2,12 @@
 // tracon [tui] | start [--no-open] | status | doctor | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]
 // (and `tracon hook pre-tool-use|permission-request`, which the installed Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary } from "../src/view.js";
 
@@ -79,7 +80,7 @@ if (cmd === "hook") {
   const { url, remoteUrl } = await host();
   console.log(`Avalokita Engine watching the airspace. Flight Deck: ${url}  (ws: ${url.replace("http", "ws")}/ws)`);
   console.log(`Paired devices: ${remoteUrl} (publish it with tailscale serve; see: tracon pair)`);
-  if (!flags.includes("--no-open") && process.platform === "darwin") spawn("open", [url], { stdio: "ignore", detached: true }).unref();
+  if (!flags.includes("--no-open")) openUrl(url);
 } else if (cmd === "tui") {
   if (!process.stdin.isTTY) {
     console.error("tracon tui needs a terminal. Use: tracon status");
