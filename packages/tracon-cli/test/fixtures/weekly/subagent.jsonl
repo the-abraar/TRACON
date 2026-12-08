@@ -1,0 +1,2 @@
+{"type":"user","isSidechain":true,"timestamp":"2026-12-01T09:01:30.000Z","cwd":"__REPO__","sessionId":"1111bbbb-2222-3333-4444-555566667777","message":{"role":"user","content":"subagent task"}}
+{"type":"assistant","isSidechain":true,"timestamp":"2026-12-01T09:01:40.000Z","cwd":"__REPO__","sessionId":"1111bbbb-2222-3333-4444-555566667777","message":{"id":"msg_s","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"toolu_g","name":"Grep","input":{"pattern":"x"}}]}}

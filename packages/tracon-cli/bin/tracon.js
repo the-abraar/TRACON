@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// tracon [tui] | start [--no-open] | status | doctor | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]
+// tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]
 // (and `tracon hook pre-tool-use|permission-request`, which the installed Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
@@ -11,7 +11,7 @@ import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | start [--no-open] | status | doctor | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]";
+const USAGE = "usage: tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -107,6 +107,21 @@ if (cmd === "hook") {
   const lines = await doctor({ home: homedir(), env: process.env, uid: process.getuid(), run, tailscale, here: uiFiles ? undefined : fileURLToPath(import.meta.url) });
   for (const l of lines) console.log(l);
   process.exitCode = lines.some((l) => l.startsWith("FAIL")) ? 1 : 0;
+} else if (cmd === "weekly") {
+  const { weekly } = await import("../src/weekly.js");
+  const opt = (name) => flags.flatMap((f, i) => (f === name && flags[i + 1] ? [flags[i + 1]] : []));
+  const days = Number(opt("--days")[0] ?? 7);
+  if (!(days > 0)) (console.error(USAGE), process.exit(2));
+  const git = (repo, ...args) => {
+    try {
+      // GIT_OPTIONAL_LOCKS=0: reading must not refresh (write) a repo's index
+      return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    } catch {
+      return undefined;
+    }
+  };
+  const logFile = opt("--log").map((f) => resolve(f))[0];
+  for (const l of weekly({ home: homedir(), days, env: process.env, logFile, skip: opt("--skip").map((f) => resolve(f)), git })) console.log(l);
 } else if (cmd === "away" && ["auto", "on", "off"].includes(flags[0])) {
   // over the engine's socket, never TCP: whoever holds the port must not get the secret
   const st = await state();
