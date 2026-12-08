@@ -105,7 +105,7 @@ export default function App() {
         settings={<SettingsPanel alerts={alerts} theme={theme} away={away} settings={settings} update={update} />}
       />
       <div className="min-w-0 flex-1">
-        <FleetBar flights={flights} online={online} alerts={alerts} away={away} theme={theme} />
+        <FleetBar flights={flights} online={online} />
         <main className="mx-auto max-w-7xl p-4">
           <DecisionInbox decisions={decisions} focus={focus} />
           {tracedFlight && <FlightDag key={tracedFlight.flightCallsign} flight={tracedFlight} theme={theme.theme} onClose={() => setTraced(undefined)} />}

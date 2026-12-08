@@ -854,3 +854,56 @@ test("tracon start: a port another program holds gives a clear line and exit 1; 
     squatter.close();
   }
 });
+
+test("accounts: agy homes show as accounts, a removed account hides, the route is local-only and confirms a folder delete", async () => {
+  const home = fakeHome();
+  const brain = join(home, ".agy-ssh", ".gemini", "antigravity-cli", "brain");
+  mkdirSync(join(brain, "abcd1234"), { recursive: true });
+  copyFileSync(join(FIX, "agy/transcript.jsonl"), join(brain, "abcd1234", "transcript.jsonl"));
+  const stateDir = mkdtempSync(join(tmp, "state-"));
+  const calls: string[] = [];
+  const accounts = {
+    add: (k: string, n: string) => (calls.push(`add ${k} ${n}`), { ok: true as const, message: "added" }),
+    remove: (k: string, n: string, m: string) => (calls.push(`remove ${k} ${n} ${m}`), n === "bad" ? { ok: false as const, error: "no" } : { ok: true as const, message: "removed" }),
+  };
+  const eng = await startEngine({ port: 0, remotePort: 0, home, windowMs: Number.MAX_SAFE_INTEGER, uiDist: join(tmp, "no-ui"), stateDir, env: {}, accounts });
+  const st = new State(stateDir);
+  const secret = st.secret();
+  const post = (body: unknown, url = eng.url) => fetch(`${url}/api/accounts`, { method: "POST", headers: { "x-tracon-secret": secret, authorization: `Bearer ${st.rotateToken()}` }, body: JSON.stringify(body) });
+  const snap = async () => (await (await fetch(`${eng.url}/api/flights`)).json()) as { flights: { flightCallsign: string }[]; accounts: { profile: string; kind?: string }[] };
+  try {
+    let s = await snap();
+    assert.ok(s.accounts.some((a) => a.kind === "agy" && a.profile === "SSH"));
+    assert.ok(s.flights.some((f) => f.flightCallsign === "AGY-SSH-ABCD"));
+
+    assert.equal((await post({ action: "remove", kind: "agy", name: "ssh", mode: "alias" })).status, 200);
+    s = await snap();
+    assert.ok(!s.accounts.some((a) => a.profile === "SSH"));
+    assert.ok(!s.flights.some((f) => f.flightCallsign.startsWith("AGY-SSH")));
+    assert.deepEqual(st.hiddenAccounts(), ["agy:SSH"]);
+
+    assert.equal((await post({ action: "add", kind: "agy", name: "ssh" })).status, 200);
+    assert.deepEqual(st.hiddenAccounts(), []);
+    assert.ok((await snap()).accounts.some((a) => a.profile === "SSH"));
+
+    assert.equal((await post({ action: "remove", kind: "claude", name: "grr", mode: "dir" })).status, 400); // no typed confirmation
+    assert.equal((await post({ action: "remove", kind: "claude", name: "bad", mode: "alias" })).status, 400); // handler refused
+    assert.equal((await post({ action: "remove", kind: "claude", name: "grr", mode: "dir", confirm: "grr" })).status, 200);
+    assert.deepEqual(calls, ["remove agy ssh alias", "add agy ssh", "remove claude bad alias", "remove claude grr dir"]);
+    assert.equal((await fetch(`${eng.url}/api/accounts`, { method: "POST", body: "{}" })).status, 403); // no local secret
+  } finally {
+    await eng.close();
+  }
+});
+
+test("accounts: the remote listener never changes accounts", async () => {
+  const stateDir = mkdtempSync(join(tmp, "state-"));
+  const eng = await startEngine({ port: 0, remotePort: 0, home: fakeHome(), uiDist: join(tmp, "no-ui"), stateDir, env: {}, accounts: { add: () => ({ ok: true, message: "" }), remove: () => ({ ok: true, message: "" }) } });
+  try {
+    const token = new State(stateDir).rotateToken();
+    const r = await fetch(`${eng.remoteUrl}/api/accounts`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ action: "add", kind: "claude", name: "x" }) });
+    assert.equal(r.status, 403);
+  } finally {
+    await eng.close();
+  }
+});

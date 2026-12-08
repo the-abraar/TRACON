@@ -22,7 +22,11 @@ const state = async () => new (await import("../../avalokita-engine/src/state.ts
 /** Hosts the engine in this process; a port someone else holds ends it with that one line and exit 1, not a stack trace. */
 const host = async () => {
   try {
-    return await (await engine()).startEngine({ port, remotePort, uiFiles });
+    const { homedir: home } = await import("node:os");
+    const { addAccount, removeAccount } = await import("../src/accounts.js");
+    const backupDir = join((await state()).dir, "backups");
+    const accounts = { add: (kind, name) => addAccount({ home: home(), kind, name, backupDir }), remove: (kind, name, mode) => removeAccount({ home: home(), kind, name, mode, backupDir }) };
+    return await (await engine()).startEngine({ port, remotePort, uiFiles, accounts });
   } catch (e) {
     console.error(`tracon: ${e.message}`);
     process.exit(1);

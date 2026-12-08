@@ -1,7 +1,9 @@
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Gauge as GaugeIcon, Settings as SettingsIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { Account, QuotaWindow } from "../../../../avalokita-engine/src/types.ts";
 import { Gauge, SQUAWK, ago, tokens, usd } from "./FlightCard.tsx";
+import { accountPaths } from "../../lib/accounts.ts";
+import { AddAccount, RemoveDialog } from "./ManageAccounts.tsx";
 import { SORTS, type SortKey, gap, sortAccounts } from "./sortAccounts.ts";
 
 const span = (ms: number) => {
@@ -27,31 +29,35 @@ function Window({ label, w }: { label: string; w?: QuotaWindow }) {
   );
 }
 
-/** Collapsible left rail: every Claude profile with its 5-hour and weekly quota from its usage mirror. */
+/** Left rail with two menus: Accounts (every Claude profile with its 5-hour and weekly quota from its usage mirror) and Settings. */
 export function AccountsRail({ accounts, settings }: { accounts: Account[]; settings: ReactNode }) {
-  const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState<"accounts" | "settings">();
   const [sort, setSort] = useState<SortKey>("profile");
   const [worstFirst, setWorstFirst] = useState(false);
-  const Icon = open ? PanelLeftClose : PanelLeftOpen;
+  const [removing, setRemoving] = useState<Account>();
   const sorted = sortAccounts(accounts, sort, worstFirst);
   return (
     <aside aria-label="Accounts" className="sticky top-0 z-20 flex h-screen shrink-0 border-r border-slate-800 bg-slate-950">
-      <div className="flex w-10 flex-col items-center py-3">
-        <button
-          type="button"
-          onClick={() => setOpen(!open)}
-          aria-expanded={open}
-          aria-controls="accounts-panel"
-          aria-label={open ? "Hide accounts" : "Show accounts and settings"}
-          title={open ? "Hide accounts" : "Accounts, quotas and settings"}
-          className="flex h-8 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-        >
-          <Icon className="h-4 w-4" aria-hidden />
-        </button>
+      <div className="flex w-10 flex-col items-center gap-1 py-3">
+        {([["accounts", GaugeIcon, "Accounts and quotas"], ["settings", SettingsIcon, "Settings"]] as const).map(([m, Icon, label]) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => setMenu(menu === m ? undefined : m)}
+            aria-expanded={menu === m}
+            aria-controls="rail-panel"
+            aria-label={menu === m ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+            title={label}
+            className={`flex h-8 w-8 items-center justify-center rounded hover:bg-slate-800 hover:text-slate-200 ${menu === m ? "bg-slate-800 text-slate-100" : "text-slate-400"}`}
+          >
+            <Icon className="h-4 w-4" aria-hidden />
+          </button>
+        ))}
       </div>
-      {open && (
+      {menu && (
         // phones: overlay beside the rail; sm and up: in the layout, pushing the deck right
-        <div id="accounts-panel" className="fixed inset-y-0 left-10 w-64 overflow-y-auto border-r border-slate-800 bg-slate-950 p-3 sm:static sm:border-r-0 sm:pl-0">
+        <div id="rail-panel" className="fixed inset-y-0 left-10 w-64 overflow-y-auto border-r border-slate-800 bg-slate-950 p-3 sm:static sm:border-r-0 sm:pl-0">
+          {menu === "settings" ? settings : <>
           <h2 className="mb-3 font-mono text-[10px] tracking-widest text-slate-500">ACCOUNTS</h2>
           <div className="mb-3 flex gap-2 font-mono text-[10px]">
             <select
@@ -77,7 +83,7 @@ export function AccountsRail({ accounts, settings }: { accounts: Account[]; sett
             {sorted.map((a, i) => {
               const d = i > 0 && sort !== "profile" ? gap(sort, sorted[i - 1], a) : undefined;
               return (
-                <li key={a.profile}>
+                <li key={`${a.kind ?? "claude"}:${a.profile}`}>
                   {d !== undefined && (
                     <div className="-mt-1 mb-2 text-center font-mono text-[10px] text-slate-500">
                       Δ {GAP[sort as Exclude<SortKey, "profile">](d)} {SORTS[sort].label.toLowerCase()}
@@ -85,8 +91,15 @@ export function AccountsRail({ accounts, settings }: { accounts: Account[]; sett
                   )}
                   <div className="rounded border border-slate-800 bg-slate-900/60 p-2">
                     <div className="mb-2 flex items-center justify-between font-mono text-xs">
-                      <span className="text-slate-200">{a.profile ? `~/.claude-${a.profile.toLowerCase()}` : "~/.claude"}</span>
-                      <span className="text-[10px] text-slate-500">{SQUAWK[a.tier]}</span>
+                      <span className="text-slate-200">{accountPaths(a).dir}</span>
+                      <span className="flex items-center gap-2 text-[10px] text-slate-500">
+                        {SQUAWK[a.tier]}
+                        {accountPaths(a).removable && (
+                          <button type="button" onClick={() => setRemoving(a)} aria-label={`Remove ${accountPaths(a).alias}`} className="rounded px-1 hover:bg-slate-800 hover:text-red-300">
+                            REMOVE
+                          </button>
+                        )}
+                      </span>
                     </div>
                     <div className="flex flex-col gap-2">
                       <Window label="5-HOUR" w={a.fiveHour} />
@@ -98,9 +111,11 @@ export function AccountsRail({ accounts, settings }: { accounts: Account[]; sett
               );
             })}
           </ul>
-          {settings}
+          <AddAccount />
+          </>}
         </div>
       )}
+      {removing && <RemoveDialog key={`${removing.kind}:${removing.profile}`} account={removing} onClose={() => setRemoving(undefined)} />}
     </aside>
   );
 }

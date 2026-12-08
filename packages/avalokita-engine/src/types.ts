@@ -108,8 +108,10 @@ export interface QuotaWindow {
 
 /** A Claude config profile (~/.claude, ~/.claude-*) and its quota from the TRACON_QUOTA usage mirror, if one is mapped and fresh. */
 export interface Account {
-  /** "" for ~/.claude, else the suffix: ~/.claude-biz -> "BIZ" */
+  /** "" for ~/.claude (or ~/.gemini for agy), else the suffix: ~/.claude-biz -> "BIZ" */
   profile: string;
+  /** "agy" for an Antigravity account (~/.agy-NAME, its own HOME); absent for a Claude profile */
+  kind?: "agy";
   tier: AccountTier;
   fiveHour?: QuotaWindow;
   weekly?: QuotaWindow;

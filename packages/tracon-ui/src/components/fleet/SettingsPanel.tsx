@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
-import type { Snapshot } from "../../../../avalokita-engine/src/types.ts";
+import type { AwayMode, Snapshot } from "../../../../avalokita-engine/src/types.ts";
 import { enablePush, pushStatus, type PushStatus } from "../../lib/push.ts";
 import { post } from "../../lib/remote.ts";
 import type { Settings } from "../../lib/settings.ts";
 import type { Theme } from "../../lib/theme.ts";
-import { MODES } from "./FleetBar.tsx";
+
+const MODES: { mode: AwayMode; label: string; hint: string }[] = [
+  { mode: "auto", label: "AUTO", hint: "Away after 3 idle minutes at the Mac; back when you touch it" },
+  { mode: "on", label: "AWAY", hint: "Hold questions and plans for your devices until set back" },
+  { mode: "off", label: "AT DESK", hint: "The terminal asks; only permission prompts also show here" },
+];
 
 function Switch({ label, hint, on, onChange, disabled }: { label: string; hint?: string; on: boolean; onChange: () => void; disabled?: boolean }) {
   return (
@@ -48,7 +53,7 @@ export function SettingsPanel({ alerts, theme, away, settings, update }: {
     pushStatus().then(setPush, () => setPush("unsupported"));
   }, []);
   return (
-    <section aria-label="Settings" className="mt-6 border-t border-slate-800 pt-3">
+    <section aria-label="Settings">
       <h2 className="mb-3 font-mono text-[10px] tracking-widest text-slate-500">SETTINGS</h2>
       <div className="flex flex-col gap-3">
         <Switch label="Holding alerts" hint={alerts.blocked ? "Notifications blocked: chime only" : "Chime and notify when a session is waiting on you"} on={alerts.enabled} onChange={alerts.toggle} />
@@ -79,7 +84,13 @@ export function SettingsPanel({ alerts, theme, away, settings, update }: {
           )}
         </div>
         <div>
-          <div className="mb-1 font-mono text-xs text-slate-200">Who answers prompts</div>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="font-mono text-xs text-slate-200">Who answers prompts</span>
+            <span className={`flex items-center gap-1 font-mono text-[10px] tracking-widest ${away.away ? "text-amber-300" : "text-slate-400"}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${away.away ? "bg-amber-400" : "bg-slate-500"}`} />
+              {away.away ? "YOU'RE AWAY" : "AT THE MAC"}
+            </span>
+          </div>
           <div role="group" aria-label="Who answers held prompts" className="flex overflow-hidden rounded border border-slate-700 font-mono text-[10px]">
             {MODES.map((m) => (
               <button

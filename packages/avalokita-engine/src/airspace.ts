@@ -1,11 +1,11 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { COLLISION_WINDOW_MS, findCollisions, type FileWrite } from "./collision.ts";
 import { Flight, type LiveInfo } from "./normalizer.ts";
 import { parseQuotaFiles, readQuota, readUsage } from "./quota.ts";
 import { parseAgyLine } from "./parsers/agy.ts";
 import { parseClaudeLine } from "./parsers/claude.ts";
-import { agyBrainDir, agyTasks, agyTranscripts } from "./scanners/agy.ts";
+import { agyHomes, agyTasks, agyTranscripts } from "./scanners/agy.ts";
 import { claudeCallsign, claudeLiveSessions, claudeProfiles, claudeTranscripts, subagentRole, type Transcript } from "./scanners/claude.ts";
 import { Tailer } from "./tailers/tailer.ts";
 import type { Account, AccountTier, FlightPacket, ParsedEvent, TraceNode } from "./types.ts";
@@ -34,6 +34,9 @@ interface Tracked {
   conv?: string;
   /** Claude profile suffix, for TRACON_QUOTA */
   profile?: string;
+  /** Antigravity account suffix ("" for ~/.gemini) and the brain folder its conversations live in */
+  agy?: string;
+  brain?: string;
 }
 
 /** Scans every runtime's transcripts, tails the recent ones and turns each session into a FlightPacket. */
@@ -49,6 +52,8 @@ export class Airspace {
   private tiers: Map<string, AccountTier>;
   private quotaFiles: Map<string, string>;
   private env: NodeJS.ProcessEnv;
+  /** accounts the user removed from the deck: "claude:GRR", "agy:SSH" */
+  private hidden = new Set<string>();
 
   constructor(opts: { home: string; windowMs: number; tiers?: string; quota?: string; env?: NodeJS.ProcessEnv }) {
     this.home = opts.home;
@@ -60,12 +65,22 @@ export class Airspace {
 
   /** Directories worth an fs.watch. */
   roots(): string[] {
-    return [...claudeProfiles(this.home, this.env).flatMap((p) => [join(p.dir, "projects"), join(p.dir, "sessions")]), agyBrainDir(this.home)];
+    return [...claudeProfiles(this.home, this.env).flatMap((p) => [join(p.dir, "projects"), join(p.dir, "sessions")]), ...agyHomes(this.home).map((h) => h.brain)];
   }
+
+  /** Stops showing these accounts ("claude:GRR", "agy:SSH") and forgets their sessions; nothing on disk is touched. */
+  setHidden(keys: Iterable<string>): void {
+    this.hidden = new Set(keys);
+    for (const [path, e] of this.tracked) if (this.hidden.has(this.keyOf(e))) this.tracked.delete(path);
+  }
+
+  private keyOf = (e: Tracked) => (e.agy === undefined ? `claude:${e.profile ?? ""}` : `agy:${e.agy}`);
+  private profiles = () => claudeProfiles(this.home, this.env).filter((p) => !this.hidden.has(`claude:${p.name}`));
+  private agyAccounts = () => agyHomes(this.home).filter((h) => !this.hidden.has(`agy:${h.name}`) && (h.name !== "" || existsSync(h.brain)));
 
   /** `held`: callsigns with a decision held open by a hook; they are holding for certain, whatever the transcript says. */
   tick(now = Date.now(), held: ReadonlySet<string> = new Set()): FlightPacket[] {
-    for (const p of claudeProfiles(this.home, this.env)) {
+    for (const p of this.profiles()) {
       const live = claudeLiveSessions(p.dir);
       const tier = this.tiers.get(p.name) ?? "pro_20";
       for (const t of claudeTranscripts(p.dir)) {
@@ -79,15 +94,18 @@ export class Airspace {
         }));
       }
     }
-    const brain = agyBrainDir(this.home);
-    for (const t of agyTranscripts(brain)) {
-      this.consider(t, now, undefined, () => ({
-        t,
-        flight: new Flight({ callsign: `AGY-${t.sessionId.slice(0, 4).toUpperCase()}`, runtime: "antigravity", tier: "gemini" }),
-        parse: parseAgyLine,
-        role: "main",
-        conv: t.sessionId,
-      }));
+    for (const h of this.agyAccounts()) {
+      for (const t of agyTranscripts(h.brain)) {
+        this.consider(t, now, undefined, () => ({
+          t,
+          flight: new Flight({ callsign: `AGY-${h.name ? h.name + "-" : ""}${t.sessionId.slice(0, 4).toUpperCase()}`, runtime: "antigravity", tier: "gemini" }),
+          parse: parseAgyLine,
+          role: "main",
+          conv: t.sessionId,
+          agy: h.name,
+          brain: h.brain,
+        }));
+      }
     }
 
     // TCAS: a subagent's writes count as its parent's, then any file two flights wrote in the window is flagged
@@ -102,8 +120,8 @@ export class Airspace {
     const packets: FlightPacket[] = [];
     for (const [path, e] of this.tracked) {
       if (e.t.parentPath || !this.inWindow(e, now)) continue;
-      const subagents = e.conv
-        ? agyTasks(brain, e.conv, now)
+      const subagents = e.conv && e.brain
+        ? agyTasks(e.brain, e.conv, now)
         : [...this.tracked.values()]
             .filter((c) => c.t.parentPath === path && this.inWindow(c, now))
             .map((c) => ({ id: c.t.sessionId, role: c.role, state: c.flight.state(now) }));
@@ -126,19 +144,27 @@ export class Airspace {
     return packets.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   }
 
-  /** Every Claude profile with its plan, its tokens in the window and, when TRACON_QUOTA maps a mirror for it, its 5-hour and weekly quota. */
+  /**
+   * Every Claude profile with its plan, its tokens in the window and, when TRACON_QUOTA maps a mirror for it, its 5-hour and
+   * weekly quota; then every Antigravity account (no quota source), unless the user removed it.
+   */
   accounts(now = Date.now()): Account[] {
-    return claudeProfiles(this.home, this.env).map((p) => {
-      const file = this.quotaFiles.get(p.name);
+    const used = (own: (e: Tracked) => boolean) => {
       let tokens = 0, cost: number | undefined;
       for (const e of this.tracked.values()) {
-        if (e.profile !== p.name || !this.inWindow(e, now)) continue;
+        if (!own(e) || !this.inWindow(e, now)) continue;
         tokens += e.flight.totalTokens;
         const c = e.flight.totalCost;
         if (c !== undefined) cost = (cost ?? 0) + c;
       }
-      return { profile: p.name, tier: this.tiers.get(p.name) ?? "pro_20", tokens, ...(cost === undefined ? {} : { costUsd: cost }), ...(file === undefined ? {} : readUsage(file, now)) };
+      return { tokens, ...(cost === undefined ? {} : { costUsd: cost }) };
+    };
+    const claude = this.profiles().map((p): Account => {
+      const file = this.quotaFiles.get(p.name);
+      return { profile: p.name, tier: this.tiers.get(p.name) ?? "pro_20", ...used((e) => e.profile === p.name), ...(file === undefined ? {} : readUsage(file, now)) };
     });
+    const agy = this.agyAccounts().map((h): Account => ({ profile: h.name, kind: "agy", tier: "gemini", ...used((e) => e.agy === h.name) }));
+    return [...claude, ...agy];
   }
 
   /** The callsign of the Claude session that owns a transcript (a hook body gives its transcript_path and session_id). */

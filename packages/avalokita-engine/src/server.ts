@@ -42,6 +42,12 @@ const HEARTBEAT_MS = 5000;
 const MAX_BODY = 1 << 20;
 const MODES = new Set<AwayMode>(["auto", "on", "off"]);
 
+/** What the deck's account menu calls: the files are written by the CLI (accounts.js), never by the engine. */
+export interface AccountsApi {
+  add(kind: string, name: string): { ok: true; message: string } | { ok: false; error: string };
+  remove(kind: string, name: string, mode: string): { ok: true; message: string } | { ok: false; error: string };
+}
+
 export interface EngineOptions {
   port?: number;
   /** the listener `tailscale serve` exposes to paired devices; default 4041 */
@@ -53,6 +59,8 @@ export interface EngineOptions {
   uiDist?: string;
   /** URL path -> readable file, replaces uiDist; the compiled binary uses it to serve the UI it embeds */
   uiFiles?: Record<string, string>;
+  /** adds and removes accounts (POST /api/accounts, local listener only); without it the route answers 501 */
+  accounts?: AccountsApi;
   /** TRACON's own state dir (token, push keys); default ~/.config/tracon */
   stateDir?: string;
   /** seconds since the last keyboard/mouse input; tests inject it */
@@ -104,6 +112,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     env,
   });
   const state = new State(opts.stateDir);
+  air.setHidden(state.hiddenAccounts());
   state.secret(); // first start: create it, so `tracon hooks install` and the deck find it
   const pusher = new Pusher(state);
   const idle = opts.idle ?? idleSeconds;
@@ -191,6 +200,24 @@ export async function startEngine(opts: EngineOptions = {}) {
       setAway(isAway(mode, await idle()));
       return json(res, 200, { mode, away });
     }
+    if (path === "/api/accounts") {
+      if (!opts.accounts) return json(res, 501, { error: "this engine was started without account management" });
+      const { action, kind, name, mode, confirm } = body ?? {};
+      if (action !== "add" && action !== "remove") return json(res, 400, { error: "action must be add or remove" });
+      // deleting a folder takes the account's own name typed again, so a stray request cannot do it
+      if (action === "remove" && mode === "dir" && confirm !== name) return json(res, 400, { error: "type the account name to confirm deleting its folder" });
+      const r = action === "add" ? opts.accounts.add(String(kind), String(name)) : opts.accounts.remove(String(kind), String(name), String(mode));
+      if (!r.ok) return json(res, 400, { error: r.error });
+      // a removed account stays hidden while its folder is kept; adding it again, or deleting the folder, shows nothing stale
+      const key = `${kind}:${String(name).toUpperCase()}`;
+      const hidden = new Set(state.hiddenAccounts());
+      if (action === "remove" && mode === "alias") hidden.add(key);
+      else hidden.delete(key);
+      state.setHiddenAccounts([...hidden]);
+      air.setHidden(hidden);
+      refresh();
+      return json(res, 200, { ok: true, message: r.message });
+    }
     if (path === "/api/push/subscribe") {
       const sub = parseSubscription(body);
       if (!sub) return json(res, 400, { error: "bad subscription" });
@@ -242,6 +269,8 @@ export async function startEngine(opts: EngineOptions = {}) {
     if (path.startsWith("/hook/")) return json(res, 404, { error: "not found: the hooks moved to the engine's socket; run tracon hooks install" });
     if (path.startsWith("/api/")) {
       if (remote && !state.tokenOk(req.headers.authorization?.replace(/^Bearer /, ""))) return json(res, 401, { error: "pair this device: tracon pair" });
+      // a stolen device token must not edit ~/.zshrc or delete folders: accounts change from this Mac only
+      if (remote && path === "/api/accounts") return json(res, 403, { error: "accounts can only be changed from the Mac" });
       if (!remote && req.method === "POST" && req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) return json(res, 403, { error: "foreign origin" });
       if (!remote && req.method === "POST" && !localOk(req)) return json(res, 403, { error: "missing or wrong local secret" });
       return api(path, url, req, res);

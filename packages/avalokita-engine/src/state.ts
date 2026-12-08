@@ -10,7 +10,7 @@ import webpush, { type PushSubscription } from "web-push";
  * keys, the subscribed devices and the hooks' socket (engine.sock). The only engine module that writes, and only these
  * names in that directory (scripts/check.sh).
  */
-type Name = "token" | "secret" | "vapid.json" | "subscriptions.json";
+type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json";
 
 /** Constant-time comparison; nothing on disk = nothing is authorized. */
 function same(given: string | undefined, want: string | undefined): boolean {
@@ -40,6 +40,20 @@ export class State {
   private write(name: Name, data: string): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(this.dir, name), data, { mode: 0o600 });
+  }
+
+  /** Accounts the user removed from the deck ("claude:GRR", "agy:SSH"); their folders are left alone. */
+  hiddenAccounts(): string[] {
+    try {
+      const list = JSON.parse(this.read("accounts.json") ?? "{}").hidden;
+      return Array.isArray(list) ? list.filter((k): k is string => typeof k === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  setHiddenAccounts(hidden: string[]): void {
+    this.write("accounts.json", JSON.stringify({ hidden }));
   }
 
   token(): string | undefined {

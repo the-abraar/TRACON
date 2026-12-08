@@ -4,6 +4,20 @@ import type { Transcript } from "./claude.ts";
 
 export const agyBrainDir = (home: string) => join(home, ".gemini", "antigravity-cli", "brain");
 
+export interface AgyHome {
+  /** "" for ~/.gemini, else the suffix: ~/.agy-ssh -> "SSH" */
+  name: string;
+  brain: string;
+}
+
+/** The real home's brain plus one per ~/.agy-* home (agy has no config-dir variable, so each account is its own HOME). */
+export function agyHomes(home: string): AgyHome[] {
+  const named = ls(home)
+    .filter((n) => /^\.agy-[\w.-]+$/.test(n))
+    .map((n) => ({ name: n.slice(5).toUpperCase(), brain: agyBrainDir(join(home, n)) }));
+  return [{ name: "", brain: agyBrainDir(home) }, ...named];
+}
+
 const ls = (d: string): string[] => {
   try {
     return readdirSync(d);
