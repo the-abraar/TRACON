@@ -4,9 +4,11 @@ import { useHoldingAlerts } from "./components/alerts/useHoldingAlerts.ts";
 import { DecisionInbox } from "./components/decisions/DecisionInbox.tsx";
 import { AccountsRail } from "./components/fleet/AccountsRail.tsx";
 import { FleetBar } from "./components/fleet/FleetBar.tsx";
+import { SettingsPanel } from "./components/fleet/SettingsPanel.tsx";
 import { FlightCard } from "./components/fleet/FlightCard.tsx";
 import { FlightDag } from "./components/radar/FlightDag.tsx";
 import { api, isLocal, savePairToken, token, wsProtocols, wsUrl } from "./lib/remote.ts";
+import { useSettings } from "./lib/settings.ts";
 import { useTheme } from "./lib/theme.ts";
 
 /** Pairs this device from a pasted `tracon pair` link: the iOS Home Screen app cannot open the link itself. */
@@ -87,6 +89,7 @@ export default function App() {
   const focus = useFocusedDecision();
   const alerts = useHoldingAlerts(flights);
   const theme = useTheme();
+  const { settings, update } = useSettings();
   const [traced, setTraced] = useState<string>();
   const tracedFlight = flights.find((f) => f.flightCallsign === traced);
   const [, setNow] = useState(0);
@@ -97,7 +100,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-200">
-      <AccountsRail accounts={accounts} />
+      <AccountsRail
+        accounts={accounts}
+        settings={<SettingsPanel alerts={alerts} theme={theme} away={away} settings={settings} update={update} />}
+      />
       <div className="min-w-0 flex-1">
         <FleetBar flights={flights} online={online} alerts={alerts} away={away} theme={theme} />
         <main className="mx-auto max-w-7xl p-4">
@@ -117,6 +123,7 @@ export default function App() {
                 <FlightCard
                   key={f.flightCallsign}
                   f={f}
+                  handoverPct={settings.handover ? settings.handoverPct : undefined}
                   maxBurn={Math.max(...flights.map((x) => x.fuelMetrics.burnRatePerMin))}
                   selected={f.flightCallsign === traced}
                   onTrace={() => setTraced(f.flightCallsign === traced ? undefined : f.flightCallsign)}

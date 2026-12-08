@@ -93,7 +93,9 @@ export interface FlightPacket {
     totalTokens: number;
     burnRatePerMin: number;
     quotaPercentage?: number;
+    costUsd?: number;              // at API prices, cache included; absent when no model price is known
   };
+  uses?: Record<string, number>;   // calls per skill / agent type / MCP server: "skill:x", "agent:Explore", "mcp:caveman"
   collisionWarning?: {
     conflictingFlight: string;
     sharedFile: string;
@@ -201,6 +203,7 @@ Choices the plan left open, and where findings.md or the real data on this machi
 | PID / live state | Claude Code's `<profile>/sessions/<pid>.json` (fields `pid`, `sessionId`, `status` only; `*.key` files are never opened). Dead pid = `aborted`, `idle` = `landed`, `busy` after the turn = `cruising` | The only live process signal on disk; no `ps` scraping |
 | Holding detection | `AskUserQuestion`/`ExitPlanMode` pending, a live status containing wait/input/permission, an agy `WAIT*` status, or any tool call with no result and no new transcript line for 60 s | Transcripts have no "awaiting approval" entry. A long build also shows as holding after 60 s |
 | Fuel | input = `input_tokens + cache_creation_input_tokens`; cache reads excluded; one API response counted once (keyed by message id); burn = tokens in the last 5 min / 5 | Cache reads re-count the whole context every turn and would swamp the gauge |
+| Cost | `costUsd` per flight and per account: every token at API prices (`src/prices.ts`), cache reads at their read price and cache writes at 1.25x (5 min) or 2x (1 h) input, fast mode 2x; an unknown model adds nothing | Unlike fuel, cache reads are billed, so cost counts them. On a subscription plan it is what the tokens are worth, not what you pay |
 | `accountTier` | `TRACON_TIERS="BIZ=team_100,WORK=api_usage"` (profile suffix, `""` = `~/.claude`); unlisted Claude profiles are `pro_20`, agy is `gemini` | Plan tiers are not recorded anywhere on disk |
 | `quotaPercentage` | From `TRACON_QUOTA` usage mirrors (5-hour window); unset otherwise, and the gauge shows `n/a` | Transcripts carry no quota; only a status line sees `rate_limits` |
 | Callsign | `CL-<PROFILE>-<first 4 of session id>` (`CL-BIZ-CF5A`), `CL-<id4>` for `~/.claude`, `AGY-<id4>` | Unique per session, still short |

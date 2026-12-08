@@ -53,7 +53,7 @@ public struct AccountCard: View {
             QuotaGauge("5-HOUR", account.fiveHour, showReset: !compact)
             QuotaGauge("WEEKLY", account.weekly, showReset: !compact)
             if !compact {
-                Text("\(account.tokens.map(Format.tokens) ?? "–") tok in window · \(account.updatedAt.map { "read \(Format.ago($0))" } ?? "no usage mirror (TRACON_QUOTA)")")
+                Text("\(account.tokens.map(Format.tokens) ?? "–") tok\(account.costUsd.map { " (" + Format.usd($0) + " at API prices)" } ?? "") in window · \(account.updatedAt.map { "read \(Format.ago($0))" } ?? "no usage mirror (TRACON_QUOTA)")")
                     .font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
             }
         }

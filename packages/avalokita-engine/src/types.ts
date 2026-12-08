@@ -29,7 +29,11 @@ export interface FlightPacket {
     totalTokens: number;
     burnRatePerMin: number;
     quotaPercentage?: number;
+    /** $ at API prices, cache reads and writes included; absent when no response had a known model price */
+    costUsd?: number;
   };
+  /** how often this flight called each skill, agent type and MCP server: "skill:x", "agent:Explore", "mcp:caveman" */
+  uses?: Record<string, number>;
   collisionWarning?: {
     conflictingFlight: string;
     sharedFile: string;
@@ -72,6 +76,8 @@ export interface Usage {
   key: string;
   input: number;
   output: number;
+  /** $ for the response, when its model has a known price */
+  cost?: number;
 }
 
 /** A prompt a Claude Code hook holds open until a paired device answers it (POST /api/answer) or the terminal takes it back. */
@@ -109,6 +115,8 @@ export interface Account {
   weekly?: QuotaWindow;
   /** tokens used by this profile's sessions and subagents in the activity window */
   tokens: number;
+  /** what those tokens would cost at API prices, when any had a known model price */
+  costUsd?: number;
   /** ISO time of the mirror's last reading */
   updatedAt?: string;
 }

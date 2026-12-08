@@ -1,6 +1,6 @@
 // Terminal Flight Deck: polls a running engine and redraws. No dependencies, plain ANSI.
 import { spawn } from "node:child_process";
-import { alertLines, flightRow, HEAD, row, summary, traceLine } from "./view.js";
+import { alertLines, flightRow, HEAD, row, summary, traceLine, usesLine } from "./view.js";
 
 const ESC = "\x1b[";
 const paint = (code, s) => `${ESC}${code}m${s}${ESC}0m`;
@@ -36,6 +36,8 @@ export function runTui(base) {
     for (const a of alertLines(flights)) lines.push({ t: a, c: a.startsWith("TCAS") ? "1;31" : "1;33" });
     if (trace) {
       lines.push({ t: `TRACE ${trace.callsign} (last turns)`, c: "1" });
+      const uses = usesLine(flights.find((f) => f.flightCallsign === trace.callsign) ?? {});
+      if (uses) lines.push({ t: uses, c: "2" });
       const room = rows - lines.length - 2;
       for (const n of trace.nodes.slice(-Math.max(room, 0))) lines.push({ t: traceLine(n) });
     }

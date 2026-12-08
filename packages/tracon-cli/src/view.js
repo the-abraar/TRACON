@@ -1,7 +1,9 @@
 // Plain-text rendering of an airspace snapshot, shared by `tracon status` and the TUI.
-export const SQ = { pro_20: "SQ-20", team_100: "SQ-100", api_usage: "SQ-API", gemini: "SQ-AGY" };
-export const HEAD = ["SQUAWK", "CALLSIGN", "RUNTIME", "STATE", "CURRENT TOOL", "TOKENS (BURN/MIN)"];
+export const SQ = { pro_20: "SQ-20", team_100: "SQ-100", max: "SQ-MAX", api_usage: "SQ-API", gemini: "SQ-AGY" };
+export const HEAD = ["SQUAWK", "CALLSIGN", "RUNTIME", "STATE", "CURRENT TOOL", "TOKENS (BURN/MIN) COST"];
 const WIDTHS = [8, 16, 12, 15, 26];
+// same text as the Flight Deck's usd(): dollars at API prices
+const usd = (n) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`);
 const k = (n) => (n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 // Agent-written text (commands, paths, labels) must not carry terminal escapes that could redraw what the owner sees.
 const clean = (s) => String(s ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "·");
@@ -9,7 +11,11 @@ const clean = (s) => String(s ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "·");
 export const row = (...c) => c.map((v, i) => clean(v).padEnd(WIDTHS[i] ?? 0)).join(" ");
 export const summary = (flights) => `TRACON ATC | FLIGHTS: ${flights.length} | HOLDING: ${flights.filter((f) => f.flightState === "holding").length}`;
 export const flightRow = (f) =>
-  row(SQ[f.accountTier], f.flightCallsign, f.runtime, f.flightState.toUpperCase(), f.activeTool?.name ?? "-", `${k(f.fuelMetrics.totalTokens)} (${k(f.fuelMetrics.burnRatePerMin)})`);
+  row(SQ[f.accountTier], f.flightCallsign, f.runtime, f.flightState.toUpperCase(), f.activeTool?.name ?? "-", `${k(f.fuelMetrics.totalTokens)} (${k(f.fuelMetrics.burnRatePerMin)})${f.fuelMetrics.costUsd === undefined ? "" : ` ${usd(f.fuelMetrics.costUsd)}`}`);
+
+/** "  uses: skill:x ×2, mcp:y ×1" for a flight that called skills, agents or MCP servers, most used first; else undefined. */
+export const usesLine = (f) =>
+  f.uses && clean(`  uses: ${Object.entries(f.uses).sort((a, b) => b[1] - a[1]).map(([key, n]) => `${key} ×${n}`).join(", ")}`);
 
 /** HOLDING and TCAS lines. Both flights of a collision carry the warning; each pair is printed once. */
 export function alertLines(flights) {

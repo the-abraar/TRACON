@@ -224,3 +224,11 @@ test("wsUrl/wsProtocols: the credential rides in the subprotocol, never in the s
   meta = undefined;
   assert.deepEqual(wsProtocols(), ["tracon"]);
 });
+
+test("readSettings: saved values win, anything invalid falls back to the defaults", async () => {
+  const { DEFAULTS, readSettings } = await import("../src/lib/settings.ts");
+  assert.deepEqual(readSettings(null), DEFAULTS);
+  assert.deepEqual(readSettings("{not json"), DEFAULTS);
+  assert.deepEqual(readSettings('{"handover":false,"handoverPct":80}'), { handover: false, handoverPct: 80 });
+  assert.deepEqual(readSettings('{"handover":"yes","handoverPct":5}'), DEFAULTS);
+});

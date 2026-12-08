@@ -25,7 +25,7 @@ final class TraconKitTests: XCTestCase {
         let json = """
         {"flights":[{"id":"x","timestamp":"2026-10-21T10:51:51.240Z","flightCallsign":"CL-HAT-BFF1","accountTier":"pro_20",
           "runtime":"claude-code","cwd":"/tmp","flightState":"holding","subagents":[],
-          "fuelMetrics":{"inputTokens":1,"outputTokens":2,"totalTokens":3,"burnRatePerMin":7483,"quotaPercentage":0}}],
+          "fuelMetrics":{"inputTokens":1,"outputTokens":2,"totalTokens":3,"burnRatePerMin":7483,"quotaPercentage":0,"costUsd":2.5},"uses":{"skill:x":2}}],
          "accounts":[{"profile":"HAT","tier":"pro_20","fiveHour":{"pct":0,"resetsAt":"2026-10-21T15:50:00.000Z"},
           "weekly":{"pct":38},"updatedAt":"2026-10-21T10:52:38.000Z"}],
          "decisions":[{"id":"d","callsign":"CL-HAT-BFF1","kind":"plan","tool":"ExitPlanMode","input":{},"cwd":"/tmp","createdAt":1761043911240}],
@@ -35,6 +35,9 @@ final class TraconKitTests: XCTestCase {
         XCTAssertEqual(s.flights.first?.flightState, "holding")
         XCTAssertEqual(s.accounts.first?.path, "~/.claude-hat")
         XCTAssertNil(s.accounts.first?.tokens)
+        XCTAssertNil(s.accounts.first?.costUsd)
+        XCTAssertEqual(s.flights.first?.fuelMetrics.costUsd, 2.5)
+        XCTAssertEqual(s.flights.first?.uses?["skill:x"], 2)
         XCTAssertNotNil(s.accounts.first?.fiveHour?.resetsAt)
         XCTAssertEqual(s.decisions.first?.kind, "plan")
     }
@@ -43,5 +46,7 @@ final class TraconKitTests: XCTestCase {
         XCTAssertEqual(Format.tokens(73584), "73.6k")
         XCTAssertEqual(Format.span(2 * 86400 + 4 * 3600), "2d4h")
         XCTAssertEqual(Format.squawk("team_100"), "SQ-100")
+        XCTAssertEqual(Format.usd(2.995), "$3.00")
+        XCTAssertEqual(Format.usd(123.4), "$123")
     }
 }

@@ -8,7 +8,8 @@ import { after, test } from "node:test";
 import { Airspace, parseTiers } from "../src/airspace.ts";
 import { COLLISION_WINDOW_MS, findCollisions } from "../src/collision.ts";
 import { parseQuotaFiles, readQuota, readUsage } from "../src/quota.ts";
-import { Flight, HOLD_AFTER_MS, MAX_TOOLS_PER_TURN, MAX_TURNS, promptSummary, toolAction } from "../src/normalizer.ts";
+import { Flight, HOLD_AFTER_MS, MAX_TOOLS_PER_TURN, MAX_TURNS, promptSummary, toolAction, useKey } from "../src/normalizer.ts";
+import { costUsd } from "../src/prices.ts";
 import { parseAgyLine } from "../src/parsers/agy.ts";
 import { parseClaudeLine } from "../src/parsers/claude.ts";
 import { claudeProfiles } from "../src/scanners/claude.ts";
@@ -71,6 +72,39 @@ test("normalizer: full claude session lands with de-duplicated fuel", () => {
   assert.deepEqual(p.fuelMetrics, { inputTokens: 150 + 10 + 5, outputTokens: 40 + 30 + 10, totalTokens: 245, burnRatePerMin: 49 });
   assert.equal(p.activeTool, undefined);
   assert.equal(f.packet(T0 + 10 * 60_000).fuelMetrics.burnRatePerMin, 0);
+});
+
+test("costUsd: API prices with cache writes split by TTL, fast mode doubled, unknown models unpriced", () => {
+  const M = 1e6;
+  // a 5.2 id must not fall through to claude-fable-5's $10/$50
+  assert.equal(costUsd("claude-fable-5-2", { input_tokens: M, output_tokens: M }), 8 + 40);
+  assert.equal(costUsd("claude-opus-5-5-20260401", { cache_read_input_tokens: M }), 0.2);
+  // 1M cache writes, 0.25M of them 1-hour: 0.75M x $4 x 1.25 + 0.25M x $4 x 2
+  assert.equal(costUsd("claude-opus-5-5", { cache_creation_input_tokens: M, cache_creation: { ephemeral_1h_input_tokens: M / 4 } }), 3.75 + 2);
+  assert.equal(costUsd("claude-opus-5-5", { output_tokens: M, speed: "fast" }), 40);
+  // Haiku 5.5 switches to its long-prompt rates once the whole prompt, cache included, passes 100K tokens
+  assert.equal(costUsd("claude-haiku-5-5", { input_tokens: 100_000, output_tokens: M }), 0.01 + 0.5);
+  assert.equal(costUsd("claude-haiku-5-5", { input_tokens: 1, cache_read_input_tokens: 100_000, output_tokens: M }), (0.5 + 100_000 * 0.05 + M * 2.5) / M);
+  assert.equal(costUsd("<synthetic>", { output_tokens: M }), undefined);
+  assert.equal(costUsd(undefined, { output_tokens: M }), undefined);
+});
+
+test("normalizer: cost is counted once per response, and skill/agent/MCP uses are tallied", () => {
+  const line = (id: string, content: unknown[], usage: object) =>
+    JSON.stringify({ type: "assistant", timestamp: "2026-01-01T00:00:01Z", message: { id, model: "claude-sonnet-5-5", content, usage } });
+  const tool = (id: string, name: string, input: object) => ({ type: "tool_use", id, name, input });
+  const f = fold([
+    line("m1", [tool("t1", "Skill", { skill: "ponytail" })], { input_tokens: 1000, output_tokens: 10 }),
+    line("m1", [tool("t2", "mcp__caveman__compress", {})], { input_tokens: 1000, output_tokens: 500 }), // same response, more output
+    line("m2", [tool("t3", "Agent", { subagent_type: "Explore" }), tool("t4", "Agent", {}), tool("t5", "Read", {})], { input_tokens: 0, output_tokens: 0 }),
+    line("m3", [tool("t6", "mcp__plugin_design_figma__authenticate", {}), tool("t7", "Skill", { skill: "ponytail" })], { output_tokens: 0 }),
+  ].map((l) => parseClaudeLine(l)));
+  const p = f.packet(T0);
+  assert.equal(p.fuelMetrics.costUsd, (1000 * 2 + 500 * 10) / 1e6);
+  assert.deepEqual(p.uses, { "skill:ponytail": 2, "mcp:caveman": 1, "agent:Explore": 1, "agent:general-purpose": 1, "mcp:plugin:design:figma": 1 });
+  assert.equal(useKey("Skill", {}), undefined);
+  // unpriced models leave the field out rather than showing $0.00
+  assert.equal(fold(lines("claude/session.jsonl").map((l) => parseClaudeLine(l))).packet(T0).fuelMetrics.costUsd, undefined);
 });
 
 test("normalizer: state machine through a turn", () => {
@@ -255,6 +289,12 @@ test("airspace: discovers, tails and normalizes both runtimes end to end", () =>
   const trace = air.trace("CL-BIZ-0000", now)!;
   assert.deepEqual(trace.at(-1), { id: "sub-agent-x1", kind: "subagent", label: "Explore", turn: "turn-1", parent: "turn-1", start: T0 + 6000, tokens: 10 });
   assert.equal(air.trace("CL-NOPE", now), undefined);
+
+  const brief = air.handover("CL-BIZ-0000", now)!;
+  assert.match(brief, /^# Handover from CL-BIZ-0000/);
+  assert.match(brief, /Full transcript .*\.jsonl/);
+  assert.match(brief, /Folder: .*\/memory\n/);
+  assert.equal(air.handover("CL-NOPE", now), undefined);
 
   const same = air.tick(now).find((p) => p.flightCallsign === cl!.flightCallsign);
   assert.equal(same!.id, cl!.id, "unchanged flight keeps its packet id");

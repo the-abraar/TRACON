@@ -169,6 +169,10 @@ export async function startEngine(opts: EngineOptions = {}) {
       const nodes = air.trace(url.searchParams.get("flight") ?? "");
       return json(res, nodes ? 200 : 404, nodes ? { nodes } : { error: "unknown flight" });
     }
+    if (path === "/api/handover") {
+      const brief = air.handover(url.searchParams.get("flight") ?? "");
+      return json(res, brief ? 200 : 404, brief ? { brief } : { error: "unknown flight" });
+    }
     if (path === "/api/push/key") return json(res, 200, { key: pusher.key() });
     if (!post) return json(res, 404, { error: "not found" });
     let body: any;

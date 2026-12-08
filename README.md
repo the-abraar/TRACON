@@ -199,7 +199,7 @@ scripts/check.sh                               # typecheck, read-only guard, tes
 
 **`tracon` on PATH**: `cd packages/tracon-cli && npm link` puts a `tracon` command (a symlink to this checkout) in npm's global bin, so `tracon status` works from any directory. `npm unlink -g tracon-cli` removes it.
 
-**`tracon doctor`** prints one `ok` / `warn` / `FAIL` line per check and exits 1 if anything failed: the launchd agent and whether its `TRACON_*` variables match your shell, the engine on both ports, its checkout against `origin/main` (as of your last `git fetch`), the TRACON hooks in every profile (old HTTP hooks, or a hook pointing at a path that no longer exists, fail), the local secret, pairing and push subscriptions, Tailscale and its `serve` mapping, each profile's usage mirror age, and `TRACON_TIERS`. It only reads, and prints no secret, token or push endpoint.
+**`tracon doctor`** prints one `ok` / `warn` / `FAIL` line per check and exits 1 if anything failed: the launchd agent and whether its `TRACON_*` variables match your shell, the engine on both ports, its checkout against `origin/main` (as of your last `git fetch`), the TRACON hooks in every profile (old HTTP hooks, or a hook pointing at a path that no longer exists, fail), every other hook script (settings and enabled plugins) and MCP server command each profile runs (a missing one warns), the local secret, pairing and push subscriptions, Tailscale and its `serve` mapping, each profile's usage mirror age, and `TRACON_TIERS`. It only reads, and prints no secret, token or push endpoint.
 
 **Start at login** (macOS launchd; restarts the engine if it dies). Run `npm run build -w tracon-ui` once (from source) so the engine has a Flight Deck to serve, then:
 

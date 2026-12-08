@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
-import { alertLines, flightRow, HEAD, heldLines, row, summary } from "../src/view.js";
+import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
 const USAGE = "usage: tracon [tui] | start [--no-open] | status | doctor | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
@@ -92,7 +92,7 @@ if (cmd === "hook") {
   const { flights, decisions } = await snapshot();
   console.log(summary(flights));
   console.log(row(...HEAD));
-  for (const f of flights) console.log(flightRow(f));
+  for (const f of flights) for (const line of [flightRow(f), usesLine(f)]) if (line) console.log(line);
   for (const line of [...alertLines(flights), ...heldLines(decisions)]) console.log(line);
 } else if (cmd === "doctor") {
   const { doctor } = await import("../src/doctor.js");

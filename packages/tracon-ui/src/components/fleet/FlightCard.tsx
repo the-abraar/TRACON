@@ -1,7 +1,12 @@
-import { FileText, PenLine, Terminal, TriangleAlert, Users, Workflow, Wrench, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, FileText, PenLine, Terminal, TriangleAlert, Users, Workflow, Wrench, type LucideIcon } from "lucide-react";
+import { useState } from "react";
+import { api } from "../../lib/remote.ts";
 import type { FlightPacket, FlightState, ToolAction } from "../../../../avalokita-engine/src/types.ts";
 
 export const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+
+/** Dollars at API prices: what the tokens would cost, which on a subscription plan is not what you pay. */
+export const usd = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`);
 
 export const SQUAWK: Record<FlightPacket["accountTier"], string> = { pro_20: "SQ-20", team_100: "SQ-100", max: "SQ-MAX", api_usage: "SQ-API", gemini: "SQ-AGY" };
 
@@ -35,7 +40,32 @@ export function Gauge({ label, pct, text, danger = false }: { label: string; pct
   );
 }
 
-export function FlightCard({ f, maxBurn, selected, onTrace }: { f: FlightPacket; maxBurn: number; selected: boolean; onTrace: () => void }) {
+/** Copies a brief (task, recent steps, memory pointer) for pasting into another session or agent. */
+function HandoverButton({ callsign }: { callsign: string }) {
+  const [msg, setMsg] = useState("");
+  const copy = async () => {
+    try {
+      const r = await api(`/api/handover?flight=${encodeURIComponent(callsign)}`);
+      if (!r.ok) throw new Error(String(r.status));
+      await navigator.clipboard.writeText(((await r.json()) as { brief: string }).brief);
+      setMsg("Copied. Paste it into a new session.");
+    } catch {
+      setMsg("Could not copy the handover.");
+    }
+  };
+  return (
+    <div>
+      <button type="button" onClick={copy} className="w-full rounded border border-amber-500 py-1 font-mono text-[11px] text-amber-300 hover:bg-amber-500/10">
+        <ArrowRightLeft className="mr-1 inline h-3.5 w-3.5" aria-hidden />
+        OUT OF TOKENS? HAND OVER
+      </button>
+      <p role="status" className="font-mono text-[10px] text-slate-400">{msg}</p>
+    </div>
+  );
+}
+
+/** `handoverPct`: the quota percentage from which the card offers a handover; undefined turns the offer off. */
+export function FlightCard({ f, maxBurn, selected, onTrace, handoverPct }: { f: FlightPacket; maxBurn: number; selected: boolean; onTrace: () => void; handoverPct?: number }) {
   const st = STATE[f.flightState];
   const Icon = f.activeTool ? ACTION_ICON[f.activeTool.action] : null;
   const fuel = f.fuelMetrics;
@@ -97,6 +127,19 @@ export function FlightCard({ f, maxBurn, selected, onTrace }: { f: FlightPacket;
         </ul>
       )}
 
+      {f.uses && (
+        <ul className="mt-2 flex flex-wrap gap-1" aria-label="skills, agents and MCP servers used">
+          {Object.entries(f.uses)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6)
+            .map(([key, n]) => (
+              <li key={key} className="max-w-full truncate rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300" title={key}>
+                {key} ×{n}
+              </li>
+            ))}
+        </ul>
+      )}
+
       <div className="mt-3 grid gap-2">
         <Gauge
           label="BURN / MIN (5 MIN AVG)"
@@ -112,9 +155,11 @@ export function FlightCard({ f, maxBurn, selected, onTrace }: { f: FlightPacket;
         <div className="flex justify-between font-mono text-[11px] text-slate-500">
           <span>
             in {tokens(fuel.inputTokens)} · out {tokens(fuel.outputTokens)}
+            {fuel.costUsd !== undefined && <span title="at API prices, cache included"> · {usd(fuel.costUsd)}</span>}
           </span>
           <span>{ago(f.timestamp)}</span>
         </div>
+        {handoverPct !== undefined && (fuel.quotaPercentage ?? 0) >= handoverPct && <HandoverButton callsign={f.flightCallsign} />}
         <button
           type="button"
           onClick={onTrace}

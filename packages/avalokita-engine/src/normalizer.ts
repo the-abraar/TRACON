@@ -64,6 +64,19 @@ function describe(t: ToolCall): NonNullable<FlightPacket["activeTool"]> {
   };
 }
 
+/**
+ * The skill, agent type or MCP server a tool call uses ("skill:x", "agent:Explore", "mcp:server", "mcp:plugin:p:server"),
+ * or undefined for plain tools. From claude-storehouse's keyOf (MIT, Sumonta Saha Mridul, src/scan/usage.js).
+ */
+export function useKey(name: string, input: Record<string, unknown>): string | undefined {
+  if (name === "Skill") return typeof input.skill === "string" && input.skill ? `skill:${input.skill}` : undefined;
+  if (name === "Agent" || name === "Task") return `agent:${typeof input.subagent_type === "string" && input.subagent_type ? input.subagent_type : "general-purpose"}`;
+  const mcp = /^mcp__(.+?)__/.exec(name)?.[1];
+  if (!mcp) return undefined;
+  const plugin = /^plugin_([^_]+)_(.+)$/.exec(mcp);
+  return plugin ? `mcp:plugin:${plugin[1]}:${plugin[2]}` : `mcp:${mcp}`;
+}
+
 interface Turn {
   node: TraceNode;
   tools: TraceNode[];
@@ -79,7 +92,9 @@ export class Flight {
   lastTs = 0;
   last: ParsedEvent["kind"] | undefined;
   pending = new Map<string, ToolCall>();
-  usage = new Map<string, { input: number; output: number; ts: number }>();
+  usage = new Map<string, { input: number; output: number; cost?: number; ts: number }>();
+  /** calls per useKey: a handful of keys per session, so it needs no cap */
+  uses = new Map<string, number>();
   turns: Turn[] = [];
   private turnCount = 0;
 
@@ -98,9 +113,11 @@ export class Flight {
     if ("usage" in e && e.usage) {
       const prev = this.usage.get(e.usage.key);
       // one API response is repeated across entries; keep the largest count seen for it
+      const cost = Math.max(prev?.cost ?? -1, e.usage.cost ?? -1);
       const next = {
         input: Math.max(prev?.input ?? 0, e.usage.input),
         output: Math.max(prev?.output ?? 0, e.usage.output),
+        ...(cost >= 0 ? { cost } : {}),
         ts: prev?.ts ?? e.ts,
       };
       this.usage.set(e.usage.key, next);
@@ -111,6 +128,8 @@ export class Flight {
       turn.batch = [];
       for (const t of e.tools) {
         this.pending.set(t.id, t);
+        const key = useKey(t.name, t.input);
+        if (key) this.uses.set(key, (this.uses.get(key) ?? 0) + 1);
         const d = describe(t);
         const node: TraceNode = { id: `tool-${t.id}`, kind: "tool", label: t.name, turn: turn.node.id, parent, start: e.ts, action: d.action };
         if (d.targetFile ?? d.details) node.detail = d.targetFile ?? d.details;
@@ -179,6 +198,13 @@ export class Flight {
     return n;
   }
 
+  /** $ at API prices, or undefined when no response had a known model price. */
+  get totalCost(): number | undefined {
+    let n: number | undefined;
+    for (const u of this.usage.values()) if (u.cost !== undefined) n = (n ?? 0) + u.cost;
+    return n;
+  }
+
   /** Turns and tools, oldest first. Edges into trimmed nodes are re-pointed at the turn (or dropped for turns). */
   trace(): TraceNode[] {
     const nodes = this.turns.flatMap((t) => [t.node, ...t.tools]);
@@ -215,6 +241,7 @@ export class Flight {
       if (now - u.ts <= BURN_WINDOW_MS) recent += u.input + u.output;
     }
     const tool = [...this.pending.values()].at(-1);
+    const cost = this.totalCost;
     return {
       id: randomUUID(),
       timestamp: new Date(this.lastTs).toISOString(),
@@ -231,7 +258,9 @@ export class Flight {
         outputTokens: output,
         totalTokens: input + output,
         burnRatePerMin: Math.round(recent / (BURN_WINDOW_MS / 60_000)),
+        ...(cost === undefined ? {} : { costUsd: cost }),
       },
+      ...(this.uses.size ? { uses: Object.fromEntries(this.uses) } : {}),
     };
   }
 }

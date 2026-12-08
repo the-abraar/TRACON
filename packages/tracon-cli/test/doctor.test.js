@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { configProblems } from "../src/doctor.js";
 import { hookCommand, withHooks } from "../src/hooks.js";
 import { plist, plistPath } from "../src/service.js";
 
@@ -109,4 +110,41 @@ test("doctor: each broken part gets a FAIL line saying what to do, and exit 1", 
   for (const [check, re] of Object.entries(want)) assert.match(r.line(check), new RegExp(`^FAIL .*${re.source}`), check);
   assert.match(r.line("hooks ~/.claude"), /^ok /);
   assert.ok(!r.stdout.includes(SECRET), "the secret in an old settings.json is not echoed");
+});
+
+test("configProblems: missing hook scripts (settings and plugins) and MCP commands, never a whole command line", () => {
+  const home = join(tmp, "config"), dir = join(home, ".claude-x"), plug = join(dir, "plugins", "cache", "p");
+  const bin = join(home, "bin");
+  stub(bin, "on-path", "true");
+  stub(plug, "ok.sh", "true");
+  const cmd = (command) => [{ hooks: [{ type: "command", command }] }];
+  write(join(dir, "settings.json"), JSON.stringify({
+    enabledPlugins: { "p@m": true, "off@m": false },
+    hooks: {
+      Stop: cmd(`'${join(home, "gone.sh")}' --token=${SECRET}`),
+      SessionStart: cmd("echo hi"), // a bare name: nothing to check
+      PreToolUse: cmd(`'${process.execPath}' '/gone/tracon.js' hook pre-tool-use`), // TRACON's own: the hooks check owns it
+    },
+  }));
+  write(join(dir, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "p@m": [{ installPath: plug }], "off@m": [{ installPath: "/nowhere" }] } }));
+  write(join(plug, ".claude-plugin", "plugin.json"), JSON.stringify({ hooks: "./extra.json", mcpServers: { e: { command: "${CLAUDE_PLUGIN_ROOT}/gone-server" } } }));
+  write(join(plug, ".mcp.json"), JSON.stringify({ mcpServers: { f: { command: "${CLAUDE_PLUGIN_ROOT}/ok.sh" } } }));
+  const proj = join(home, "proj");
+  write(join(proj, ".mcp.json"), JSON.stringify({ mcpServers: { g: { command: "not-on-path-either" } } }));
+  write(join(plug, "extra.json"), JSON.stringify({ hooks: { Stop: cmd('node "${CLAUDE_PLUGIN_ROOT}/missing.js"'), SessionEnd: cmd("${CLAUDE_PLUGIN_ROOT}/ok.sh") } }));
+  write(join(dir, ".claude.json"), JSON.stringify({
+    mcpServers: { a: { command: "on-path" }, b: { command: "not-on-path" }, web: { type: "http", url: "https://x" } },
+    projects: { "/p": { mcpServers: { c: { command: "/gone/server" }, d: { command: "$HOME/x" } } }, [proj]: {}, "/deleted/project": {} },
+  }));
+  const { problems, checked } = configProblems(dir, home, [bin]);
+  assert.deepEqual(problems, [
+    `a settings.json hook runs ${join(home, "gone.sh")}, which does not exist`,
+    `plugin p@m's hook runs ${join(plug, "missing.js")}, which does not exist`,
+    `plugin p@m's MCP server e runs ${join(plug, "gone-server")}, which is not there or not executable`,
+    "MCP server b runs not-on-path, which is not on PATH",
+    "MCP server c runs /gone/server, which is not there or not executable",
+    `${proj}/.mcp.json's MCP server g runs not-on-path-either, which is not on PATH`,
+  ]);
+  assert.equal(checked, 2 + 2 + 2 + 3 + 1);
+  assert.ok(!problems.join().includes(SECRET));
 });

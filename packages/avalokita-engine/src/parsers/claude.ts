@@ -1,3 +1,4 @@
+import { costUsd } from "../prices.ts";
 import type { ParsedEvent, ToolCall, Usage } from "../types.ts";
 
 // Claude Code writes one JSONL entry per content block; most entry types (mode, ai-title, attachments...) carry no flight signal.
@@ -33,12 +34,15 @@ export function parseClaudeLine(line: string, sidechain = false): ParsedEvent | 
   if (o.type === "assistant") {
     const m = o.message ?? {};
     const u = m.usage;
+    const cost = u ? costUsd(m.model, u) : undefined;
     const usage: Usage | undefined = u
       ? {
           key: String(m.id ?? o.requestId ?? o.uuid),
           // cache reads re-count the whole context every turn, so they are left out of fuel.
           input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
           output: u.output_tokens ?? 0,
+          // cost does count cache reads: they are billed, just cheaply
+          ...(cost === undefined ? {} : { cost }),
         }
       : undefined;
     const tools: ToolCall[] = (Array.isArray(content) ? content : [])

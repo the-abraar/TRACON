@@ -6,7 +6,7 @@ import type { Theme } from "../../lib/theme.ts";
 import { post } from "../../lib/remote.ts";
 import { tokens } from "./FlightCard.tsx";
 
-const MODES: { mode: AwayMode; label: string; hint: string }[] = [
+export const MODES: { mode: AwayMode; label: string; hint: string }[] = [
   { mode: "auto", label: "AUTO", hint: "Away after 3 idle minutes at the Mac; back when you touch it" },
   { mode: "on", label: "AWAY", hint: "Hold questions and plans for your devices until set back" },
   { mode: "off", label: "AT DESK", hint: "The terminal asks; only permission prompts also show here" },

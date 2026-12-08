@@ -1,7 +1,7 @@
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Account, QuotaWindow } from "../../../../avalokita-engine/src/types.ts";
-import { Gauge, SQUAWK, ago, tokens } from "./FlightCard.tsx";
+import { Gauge, SQUAWK, ago, tokens, usd } from "./FlightCard.tsx";
 import { SORTS, type SortKey, gap, sortAccounts } from "./sortAccounts.ts";
 
 const span = (ms: number) => {
@@ -28,7 +28,7 @@ function Window({ label, w }: { label: string; w?: QuotaWindow }) {
 }
 
 /** Collapsible left rail: every Claude profile with its 5-hour and weekly quota from its usage mirror. */
-export function AccountsRail({ accounts }: { accounts: Account[] }) {
+export function AccountsRail({ accounts, settings }: { accounts: Account[]; settings: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [sort, setSort] = useState<SortKey>("profile");
   const [worstFirst, setWorstFirst] = useState(false);
@@ -42,8 +42,8 @@ export function AccountsRail({ accounts }: { accounts: Account[] }) {
           onClick={() => setOpen(!open)}
           aria-expanded={open}
           aria-controls="accounts-panel"
-          aria-label={open ? "Hide accounts" : "Show accounts and quotas"}
-          title={open ? "Hide accounts" : "Accounts and quotas"}
+          aria-label={open ? "Hide accounts" : "Show accounts and settings"}
+          title={open ? "Hide accounts" : "Accounts, quotas and settings"}
           className="flex h-8 w-8 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-200"
         >
           <Icon className="h-4 w-4" aria-hidden />
@@ -92,12 +92,13 @@ export function AccountsRail({ accounts }: { accounts: Account[] }) {
                       <Window label="5-HOUR" w={a.fiveHour} />
                       <Window label="WEEKLY" w={a.weekly} />
                     </div>
-                    <div className="mt-2 font-mono text-[10px] text-slate-500">{tokens(a.tokens)} tok in window · {a.updatedAt ? `read ${ago(a.updatedAt)}` : "no usage mirror (TRACON_QUOTA)"}</div>
+                    <div className="mt-2 font-mono text-[10px] text-slate-500">{tokens(a.tokens)} tok{a.costUsd !== undefined ? ` (${usd(a.costUsd)} at API prices)` : ""} in window · {a.updatedAt ? `read ${ago(a.updatedAt)}` : "no usage mirror (TRACON_QUOTA)"}</div>
                   </div>
                 </li>
               );
             })}
           </ul>
+          {settings}
         </div>
       )}
     </aside>

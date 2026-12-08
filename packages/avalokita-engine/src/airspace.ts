@@ -1,5 +1,5 @@
-import { statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { COLLISION_WINDOW_MS, findCollisions, type FileWrite } from "./collision.ts";
 import { Flight, type LiveInfo } from "./normalizer.ts";
 import { parseQuotaFiles, readQuota, readUsage } from "./quota.ts";
@@ -130,9 +130,14 @@ export class Airspace {
   accounts(now = Date.now()): Account[] {
     return claudeProfiles(this.home, this.env).map((p) => {
       const file = this.quotaFiles.get(p.name);
-      let tokens = 0;
-      for (const e of this.tracked.values()) if (e.profile === p.name && this.inWindow(e, now)) tokens += e.flight.totalTokens;
-      return { profile: p.name, tier: this.tiers.get(p.name) ?? "pro_20", tokens, ...(file === undefined ? {} : readUsage(file, now)) };
+      let tokens = 0, cost: number | undefined;
+      for (const e of this.tracked.values()) {
+        if (e.profile !== p.name || !this.inWindow(e, now)) continue;
+        tokens += e.flight.totalTokens;
+        const c = e.flight.totalCost;
+        if (c !== undefined) cost = (cost ?? 0) + c;
+      }
+      return { profile: p.name, tier: this.tiers.get(p.name) ?? "pro_20", tokens, ...(cost === undefined ? {} : { costUsd: cost }), ...(file === undefined ? {} : readUsage(file, now)) };
     });
   }
 
@@ -178,6 +183,44 @@ export class Airspace {
       });
     }
     return nodes;
+  }
+
+  /**
+   * A markdown brief another agent can continue from: what the flight was doing (recent turns, the tool in flight, subagents),
+   * where its transcript is, and its Claude memory folder with the MEMORY.md index. Prompts are the redacted summaries the DAG holds.
+   * shortcut: the memory folder is the transcript's sibling `memory/`, which is where Claude Code keeps it; other runtimes get none.
+   */
+  handover(callsign: string, now = Date.now()): string | undefined {
+    const path = this.paths.get(callsign);
+    const p = this.prev.get(callsign);
+    const nodes = this.trace(callsign, now);
+    if (!path || !p || !nodes) return undefined;
+    const memDir = join(dirname(path), "memory");
+    let index = "";
+    try {
+      index = readFileSync(join(memDir, "MEMORY.md"), "utf8").slice(0, 4000);
+    } catch {}
+    const turns = nodes.filter((n) => n.kind === "turn").slice(-5);
+    const lines = [
+      `# Handover from ${callsign}`,
+      `The ${p.runtime} session ${callsign} ran out of tokens (quota ${p.fuelMetrics.quotaPercentage ?? "unknown"}%). Continue its work; check \`git status\` first, since it may have stopped mid-edit.`,
+      "",
+      `- Working directory: ${p.cwd}`,
+      `- State when handed over: ${p.flightState}${p.activeTool ? `, running ${p.activeTool.name} ${p.activeTool.targetFile ?? p.activeTool.details ?? ""}`.trimEnd() : ""}`,
+      `- Full transcript (read-only, JSONL): ${path}`,
+      ...(p.subagents.length ? [`- Subagents: ${p.subagents.map((s) => `${s.role} (${s.state})`).join(", ")}`] : []),
+      "",
+      "## Recent turns, oldest first",
+      ...turns.flatMap((t) => {
+        const tools = nodes.filter((n) => n.kind === "tool" && n.turn === t.id).slice(-8).map((n) => `${n.label}${n.detail ? ` ${n.detail}` : ""}`);
+        return [`- ${t.detail || t.label}`, ...tools.map((x) => `  - ${x}`)];
+      }),
+      "",
+      "## Memory",
+      `Folder: ${memDir}`,
+      index ? `Index (MEMORY.md):\n\n${index}` : "No MEMORY.md there.",
+    ];
+    return lines.join("\n");
   }
 
   private inWindow(e: Tracked, now: number): boolean {

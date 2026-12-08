@@ -1,7 +1,7 @@
 // `tracon doctor`: one pass/fail line per thing that keeps the inbox and the phone working. Read-only: it reads files,
 // asks the engine's ports, git, launchctl, plutil and tailscale, and never prints a secret, token or push endpoint.
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseTiers, TIERS } from "../../avalokita-engine/src/airspace.ts";
 import { parseQuotaFiles, readUsage } from "../../avalokita-engine/src/quota.ts";
 import { claudeProfiles } from "../../avalokita-engine/src/scanners/claude.ts";
@@ -40,6 +40,108 @@ function hookProblem(dir) {
     if (missing) return `${ev}: the hook runs ${missing}, which does not exist: run tracon hooks install`;
   }
   return undefined;
+}
+
+const readJson = (f) => {
+  try {
+    return JSON.parse(readFileSync(f, "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+const unquote = (w) => w.replace(/"([^"]*)"|'([^']*)'|\\(.)/g, (_m, a, b, c) => a ?? b ?? c);
+const runnable = (f) => {
+  try {
+    accessSync(f, constants.X_OK);
+    return statSync(f).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** The file a shell word names, or undefined when that can't be known here (a bare name, or a variable we don't have). */
+function pathOf(word, home, pluginRoot) {
+  let t = word.startsWith("~/") ? join(home, unquote(word.slice(2))) : unquote(word);
+  if (pluginRoot) t = t.replace(/^\$\{?CLAUDE_PLUGIN_ROOT\}?(?=\/)/, pluginRoot);
+  return isAbsolute(t) && !t.includes("$") ? t : undefined;
+}
+
+/** The program and quoted absolute arguments a hook command runs that do not exist, first one only. */
+function missingInHook(command, home, pluginRoot) {
+  const first = /^[\s(]*((?:"[^"]*"|'[^']*'|\\.|[^\s"'\\;&|<>()])+)/.exec(command)?.[1] ?? "";
+  // only quoted or plugin-rooted arguments: an unquoted one may be a redirect target that need not exist yet
+  const args = [...command.matchAll(/\s(?:(['"])((?:\/|\$\{?CLAUDE_PLUGIN_ROOT)[^'"]*)\1|(\$\{?CLAUDE_PLUGIN_ROOT\}?\/[^\s;&|<>()]+))/g)].map((m) => m[2] ?? m[3]);
+  return [first, ...args].map((w) => pathOf(w, home, pluginRoot)).find((f) => f && !existsSync(f));
+}
+
+const hookCommands = (hooks) =>
+  Object.values(hooks ?? {})
+    .flat()
+    .flatMap((g) => g?.hooks ?? [])
+    .filter((h) => h?.type === "command" && typeof h.command === "string")
+    .map((h) => h.command);
+
+/**
+ * What else a Claude profile runs that is not there: hook scripts (its settings' and its enabled plugins') and MCP server
+ * commands. Ported from claude-storehouse's checkHooks/checkMcp (MIT, Sumonta Saha Mridul, src/scan/doctor.js).
+ * Names and paths only: a command line can carry a token, so it is never printed whole.
+ */
+export function configProblems(dir, home, pathDirs) {
+  const problems = [];
+  let checked = 0;
+  const settings = readJson(join(dir, "settings.json")) ?? {};
+  const hook = (command, where, root) => {
+    if (/tracon/.test(command) && / hook [a-z-]+$/.test(command)) return; // the "hooks" check owns TRACON's own
+    checked++;
+    const gone = missingInHook(command, home, root);
+    if (gone) problems.push(`${where} hook runs ${gone}, which does not exist`);
+  };
+  for (const c of hookCommands(settings.hooks)) hook(c, "a settings.json");
+  // [where, name, server, plugin root] for every MCP server this profile can start
+  const servers = [];
+  const addServers = (where, map, root) => {
+    const m = map?.mcpServers ?? map; // .mcp.json wraps its map in mcpServers; .claude.json and plugin.json may not
+    if (m && typeof m === "object" && !Array.isArray(m)) for (const [name, srv] of Object.entries(m)) servers.push([where, name, srv, root]);
+  };
+  const installed = readJson(join(dir, "plugins", "installed_plugins.json"))?.plugins ?? {};
+  for (const [id, on] of Object.entries(settings.enabledPlugins ?? {})) {
+    const root = on === true && Array.isArray(installed[id]) ? installed[id].find((i) => typeof i?.installPath === "string")?.installPath : undefined;
+    if (!root) continue;
+    // hooks/hooks.json, plus whatever plugin.json's "hooks" names: a file, a list of files, or the hooks inline
+    const manifest = readJson(join(root, ".claude-plugin", "plugin.json")) ?? {};
+    const declared = manifest.hooks;
+    const files = new Set([join(root, "hooks", "hooks.json"), ...[declared].flat().filter((f) => typeof f === "string").map((f) => resolve(root, f))]);
+    const sets = [...[...files].map((f) => readJson(f)?.hooks), declared && typeof declared === "object" && !Array.isArray(declared) ? (declared.hooks ?? declared) : undefined]; // inline: with or without the hooks.json wrapper
+    for (const c of sets.flatMap(hookCommands)) hook(c, `plugin ${id}'s`, root);
+    // MCP servers: .mcp.json, plus plugin.json's "mcpServers" (a file, a list of files, or the servers inline)
+    const mcp = manifest.mcpServers;
+    const mcpFiles = new Set([join(root, ".mcp.json"), ...[mcp].flat().filter((f) => typeof f === "string").map((f) => resolve(root, f))]);
+    for (const f of mcpFiles) addServers(`plugin ${id}'s`, readJson(f), root);
+    if (mcp && typeof mcp === "object" && !Array.isArray(mcp)) addServers(`plugin ${id}'s`, mcp, root);
+  }
+
+  // ~/.claude keeps its MCP servers in ~/.claude.json; a CLAUDE_CONFIG_DIR profile in its own .claude.json
+  const cfg = readJson(resolve(dir) === join(home, ".claude") ? join(home, ".claude.json") : join(dir, ".claude.json")) ?? {};
+  addServers("", cfg.mcpServers);
+  for (const [path, project] of Object.entries(cfg.projects ?? {})) {
+    addServers("", project?.mcpServers);
+    // a project's checked-in .mcp.json; projects deleted since leave nothing to read
+    addServers(`${path}/.mcp.json's`, readJson(join(path, ".mcp.json")));
+  }
+  const seen = new Set();
+  for (const [where, name, srv, root] of servers) {
+    let cmd = typeof srv?.command === "string" ? srv.command : "";
+    if (root) cmd = cmd.replace(/^\$\{?CLAUDE_PLUGIN_ROOT\}?(?=\/)/, root);
+    if (!cmd || (srv.type ?? "stdio") !== "stdio" || cmd.includes("$") || seen.has(`${name}\0${cmd}`)) continue;
+    seen.add(`${name}\0${cmd}`);
+    checked++;
+    const label = `${where ? where + " " : ""}MCP server ${name}`;
+    const file = cmd.startsWith("~/") ? join(home, cmd.slice(2)) : cmd;
+    if (file.includes("/")) {
+      if (isAbsolute(file) && !runnable(file)) problems.push(`${label} runs ${file}, which is not there or not executable`);
+    } else if (!pathDirs.some((d) => runnable(join(d, file)))) problems.push(`${label} runs ${file}, which is not on PATH`);
+  }
+  return { problems, checked };
 }
 
 /**
@@ -98,6 +200,13 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   for (const p of profiles) {
     const bad = hookProblem(p.dir);
     say(bad ? "FAIL" : "ok", `hooks ${show(p.name)}`, bad ?? "both command hooks installed");
+  }
+
+  // everything else each profile runs: hook scripts (settings and plugins) and MCP server commands
+  const pathDirs = (env.PATH ?? "").split(":").filter(Boolean);
+  for (const p of profiles) {
+    const { problems, checked } = configProblems(p.dir, home, pathDirs);
+    say(problems.length ? "warn" : "ok", `config ${show(p.name)}`, problems.length ? problems.join("; ") : `${checked} hook and MCP command(s) checked`);
   }
 
   // state dir: secret, pairing, push

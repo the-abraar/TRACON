@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alertLines, flightRow, heldLines, summary, traceLine } from "../src/view.js";
+import { alertLines, flightRow, heldLines, summary, traceLine, usesLine } from "../src/view.js";
 
 const flight = (over) => ({ flightCallsign: "CL-A", accountTier: "pro_20", runtime: "claude-code", cwd: "/p", flightState: "cruising", fuelMetrics: { totalTokens: 1500, burnRatePerMin: 20 }, ...over });
 
@@ -17,6 +17,9 @@ test("a collision between two flights is reported once", () => {
 test("flightRow and traceLine format counts and latency", () => {
   assert.match(flightRow(flight()), /^SQ-20\s+CL-A\s+claude-code\s+CRUISING\s+-\s+1\.5k \(20\)$/);
   assert.equal(traceLine({ kind: "tool", label: "Bash", start: 0, end: 2500, tokens: 1200 }), "  Bash  2.5s  1.2k tok");
+  assert.match(flightRow(flight({ accountTier: "max", fuelMetrics: { totalTokens: 1500, burnRatePerMin: 20, costUsd: 2.995 } })), /^SQ-MAX\s.*1\.5k \(20\) \$3\.00$/);
+  assert.equal(usesLine(flight({ uses: { "mcp:x": 1, "skill:y": 3 } })), "  uses: skill:y ×3, mcp:x ×1");
+  assert.equal(usesLine(flight()), undefined);
   assert.equal(traceLine({ kind: "turn", label: "T1", start: 0 }), "T1  running");
 });
 

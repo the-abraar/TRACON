@@ -296,7 +296,7 @@ private struct FlightRow: View {
                 }
                 .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text("\(Format.tokens(f.fuelMetrics.totalTokens)) tok").foregroundStyle(.secondary).fixedSize()
+                Text("\(Format.tokens(f.fuelMetrics.totalTokens)) tok\(f.fuelMetrics.costUsd.map { " · " + Format.usd($0) } ?? "")").foregroundStyle(.secondary).fixedSize()
             }
             .font(mono(10))
             .padding(.leading, 64)

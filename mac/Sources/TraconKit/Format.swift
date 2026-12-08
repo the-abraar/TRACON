@@ -19,6 +19,11 @@ public enum Format {
         return s < 60 ? "\(s)s ago" : s < 3600 ? "\(s / 60)m ago" : "\(s / 3600)h ago"
     }
 
+    /// dollars at API prices, as usd() in FlightCard.tsx
+    public static func usd(_ n: Double) -> String {
+        n >= 100 ? "$\(Int(n.rounded()))" : String(format: "$%.2f", n)
+    }
+
     public static func squawk(_ tier: String) -> String {
         ["pro_20": "SQ-20", "team_100": "SQ-100", "max": "SQ-MAX", "api_usage": "SQ-API", "gemini": "SQ-AGY"][tier] ?? tier
     }

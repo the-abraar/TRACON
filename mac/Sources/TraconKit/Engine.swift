@@ -17,18 +17,20 @@ public struct Account: Decodable, Equatable, Sendable, Identifiable {
     public var weekly: QuotaWindow?
     /// optional: engines before the account-sorting commit don't send it
     public var tokens: Int?
+    /// dollars at API prices; absent when no model price is known, or from older engines
+    public var costUsd: Double?
     public var updatedAt: Date?
     public var id: String { profile }
     public var path: String { profile.isEmpty ? "~/.claude" : "~/.claude-\(profile.lowercased())" }
 
-    public init(profile: String, tier: String = "pro_20", fiveHour: QuotaWindow? = nil, weekly: QuotaWindow? = nil, tokens: Int? = nil, updatedAt: Date? = nil) {
-        self.profile = profile; self.tier = tier; self.fiveHour = fiveHour; self.weekly = weekly; self.tokens = tokens; self.updatedAt = updatedAt
+    public init(profile: String, tier: String = "pro_20", fiveHour: QuotaWindow? = nil, weekly: QuotaWindow? = nil, tokens: Int? = nil, costUsd: Double? = nil, updatedAt: Date? = nil) {
+        self.profile = profile; self.tier = tier; self.fiveHour = fiveHour; self.weekly = weekly; self.tokens = tokens; self.costUsd = costUsd; self.updatedAt = updatedAt
     }
 }
 
 public struct Flight: Decodable, Equatable, Sendable, Identifiable {
     public struct Tool: Decodable, Equatable, Sendable { public var name: String; public var action: String; public var targetFile: String? }
-    public struct Fuel: Decodable, Equatable, Sendable { public var totalTokens: Int; public var burnRatePerMin: Double }
+    public struct Fuel: Decodable, Equatable, Sendable { public var totalTokens: Int; public var burnRatePerMin: Double; public var costUsd: Double? }
     public struct Collision: Decodable, Equatable, Sendable { public var conflictingFlight: String; public var sharedFile: String }
     public var id: String
     public var timestamp: Date
@@ -39,6 +41,8 @@ public struct Flight: Decodable, Equatable, Sendable, Identifiable {
     public var cwd: String
     public var activeTool: Tool?
     public var fuelMetrics: Fuel
+    /// calls per skill / agent type / MCP server ("skill:x"); decoded for completeness, the widget row has no room for it
+    public var uses: [String: Int]?
     public var collisionWarning: Collision?
 }
 
