@@ -22,12 +22,71 @@ read_only() { # the engine must never write, move, lock or delete anything in ~/
   ! grep -n -E '\b(writeFile|appendFile|mkdir|rmSync|rm\(|unlink|rename|copyFile|ftruncate|truncateSync|chmod|chown|createWriteStream|utimes|symlink)' \
     -r --exclude=state.ts packages/avalokita-engine/src
 }
+one_writer() { # every TRACON-written file has a single writer module across packages/*/src and packages/*/bin
+  node - <<'EOF'
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+const OWNERS = [
+  { owner: "packages/avalokita-engine/src/state.ts", files: ["vapid.json", "subscriptions.json", "accounts.json", "hub.json", "hub-answers.jsonl", "rule-answers.jsonl", "rules.json", "engine.sock"], pathNames: ["token", "secret"] },
+  { owner: "packages/tracon-cli/src/hub.js", files: ["OWNER_WORKS.md", "AGENT_WORKS.md", "LOG.md", "projects.json", "inbox.jsonl", "hub-sync.lock"] },
+  { owner: "packages/tracon-cli/src/hooks.js", files: ["settings.json"] },
+  { owner: "packages/tracon-cli/src/accounts.js", files: [".zshrc"] },
+  { owner: "packages/tracon-cli/src/service.js", files: ["com.blackbird.tracon.plist", "com.blackbird.tracon.sync.plist"] },
+];
+
+const WRITE_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|rmSync|rm|unlinkSync|unlink|ftruncate|truncateSync|chmodSync|chmod|chownSync|chown|createWriteStream|utimesSync|utimes|symlinkSync|symlink|openSync)\s*\(/;
+
+function walk(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) walk(full, out);
+    else if (/\.(ts|tsx|js|mjs)$/.test(name)) out.push(full);
+  }
+  return out;
+}
+
+const roots = readdirSync("packages").flatMap((p) => ["src", "bin"].map((s) => join("packages", p, s))).filter((d) => {
+  try { return statSync(d).isDirectory(); } catch { return false; }
+});
+
+const bad = [];
+for (const file of roots.flatMap((r) => walk(r))) {
+  const src = readFileSync(file, "utf8");
+  if (!WRITE_CALL.test(src)) continue;
+  const lines = src.split("\n");
+  for (const rule of OWNERS) {
+    if (file === rule.owner) continue;
+    const patterns = [
+      ...rule.files.map((f) => ({ name: f, re: new RegExp(`["'\`][^"'\`]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'\`]`) })),
+      ...(rule.pathNames ?? []).map((pn) => ({ name: pn, re: new RegExp(`(?:join|resolve)\\([^)]*["'\`]${pn}["'\`]|["'\`][^"'\`]*\\/${pn}["'\`]`) })),
+    ];
+    for (const { name, re } of patterns) {
+      lines.forEach((line, idx) => {
+        if (!re.test(line)) return;
+        // Allow pure read-only lines (e.g., `read(join(stateDir, "hub-answers.jsonl"))` or `say(...)`) when no write call is on that line
+        const isPureRead = /\b(read|readFileSync|existsSync|statSync|say|console\.\w+)\s*\(/.test(line) && !WRITE_CALL.test(line);
+        if (!isPureRead) {
+          bad.push(`${file}:${idx + 1} has write calls and references owned file ${name} (owner: ${rule.owner})`);
+        }
+      });
+    }
+  }
+}
+
+if (bad.length) {
+  console.error(bad.join("\n"));
+  process.exit(1);
+}
+EOF
+}
 
 step "install" install
 step "typecheck-engine" npx tsc --noEmit -p packages/avalokita-engine
 step "typecheck-ui" npx tsc --noEmit -p packages/tracon-ui
 step "stray-files" stray
 step "engine-read-only" read_only
+step "one-writer" one_writer
 if [ $FAST = 0 ]; then
   step "engine-tests" npm test
   step "ui-build" npm run build -w tracon-ui

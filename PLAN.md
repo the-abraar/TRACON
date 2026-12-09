@@ -46,6 +46,18 @@
   - **Engine (`packages/avalokita-engine/src/{hub,state,server}.ts`):** `hub.ts` and `watchHubDir` read the hub folder strictly read-only to produce `HubSnapshot` (`GET /api/hub` and `Snapshot.hub`). Only `state.ts` writes, limited to `~/.config/tracon/` (`hub.json` and appending queued owner answers from `POST /api/hub/answer` into `hub-answers.jsonl`).
   - **Flight Deck & Partner App (`packages/tracon-ui/src/`):** `FleetBar.tsx` switches between `RADAR` and `HUB` (with an attention badge from `hubLanes.ts`), while `components/hub/HubView.tsx` renders registered projects, dynamic `Urgent` items, merged live + queued `Decisions`, and the remaining owner/agent lanes.
 
+### One writer per file
+
+Every TRACON-written file has **exactly one** designated writer module in `packages/*/src` and `packages/*/bin` (enforced by `one-writer` in `scripts/check.sh`). Event and answer logs (`inbox.jsonl`, `hub-answers.jsonl`, `rule-answers.jsonl`) are **append-only**; current state is folded from them on read rather than mutated in place.
+
+| File(s) | Designated writer module | Notes |
+|---|---|---|
+| `<TRACON_STATE>/{token,secret,vapid.json,subscriptions.json,accounts.json,hub.json,hub-answers.jsonl,rule-answers.jsonl,rules.json,engine.sock}` | `packages/avalokita-engine/src/state.ts` | Sole engine writer (`engine-read-only`); `hub-answers.jsonl` and `rule-answers.jsonl` are append-only; `rules.json` is hand-edited by the owner and read through `State` |
+| `<TRACON_HUB>/{OWNER_WORKS.md,AGENT_WORKS.md,LOG.md,projects.json,inbox.jsonl}` & `<TRACON_STATE>/hub-sync.lock` | `packages/tracon-cli/src/hub.js` | Markdown & JSON written atomically via `.tmp` + rename; `inbox.jsonl` is append-only; sync lock uses `wx` |
+| `<profile>/settings.json` (plus `<TRACON_STATE>/backups/*-settings-*.json`) | `packages/tracon-cli/src/hooks.js` | Installs/uninstalls TRACON hooks with pre-change backups (`setup.js` only copies `settings.json` into `backups/` before plugin install) |
+| `~/.claude-*`, `~/.agy-*`, `~/.zshrc` (plus `<TRACON_STATE>/backups/zshrc-*`) | `packages/tracon-cli/src/accounts.js` | Creates/removes account dirs and `~/.zshrc` aliases with pre-change backups |
+| `~/Library/LaunchAgents/{com.blackbird.tracon.plist,com.blackbird.tracon.sync.plist}` | `packages/tracon-cli/src/service.js` | Writes and unloads macOS LaunchAgent plists |
+
 ---
 
 ## 3. Data Ingestion: The Avalokita Telemetry Engine
