@@ -6,9 +6,10 @@ import { extname, join, resolve, sep } from "node:path";
 import { WebSocketServer } from "ws";
 import { Airspace } from "./airspace.ts";
 import { idleSeconds, isAway } from "./away.ts";
-import { decisionKind, Decisions, type HookInput } from "./decisions.ts";
+import { decisionKind, Decisions, hookReply, type HookInput } from "./decisions.ts";
 import { isAnswerableDecision, readHub, readHubSnapshot } from "./hub.ts";
 import { parseSubscription, Pusher } from "./push.ts";
+import { matchPermissionRule } from "./rules.ts";
 import { State } from "./state.ts";
 import { watchDirs, watchHubDir } from "./tailers/tailer.ts";
 import type { Answer, AwayMode, HubAnswer, Snapshot } from "./types.ts";
@@ -129,12 +130,14 @@ export async function startEngine(opts: EngineOptions = {}) {
   const snap = (): string => {
     const decisions = broker.list();
     const now = Date.now();
+    const ruleAnswers = state.ruleAnswers().slice(-20);
     const s: Snapshot = {
       flights: air.tick(now, new Set(decisions.map((d) => d.callsign))),
       accounts: air.accounts(now),
       decisions,
       away: { mode, away },
       hub: currentHub(),
+      ...(ruleAnswers.length ? { ruleAnswers } : {}),
     };
     return JSON.stringify(s);
   };
@@ -200,13 +203,46 @@ export async function startEngine(opts: EngineOptions = {}) {
       return json(res, 400, { error: "bad body" });
     }
     const kind = decisionKind(String(input?.hook_event_name), String(input?.tool_name));
+    if (!kind || typeof input.session_id !== "string" || typeof input.transcript_path !== "string")
+      return res.writeHead(200).end();
+    const callsign = air.callsignFor(input.transcript_path, input.session_id);
+    if (kind === "permission") {
+      const rule = matchPermissionRule(state.rules(), input.tool_name, input.tool_input ?? {});
+      if (rule?.action === "deny") {
+        const reply = hookReply(
+          { id: "rule", callsign, kind: "permission", tool: input.tool_name, input: input.tool_input ?? {}, cwd: input.cwd ?? "", createdAt: Date.now() },
+          { id: "rule", kind: "permission", allow: false, message: rule.why },
+        );
+        state.appendRuleAnswer({
+          time: new Date().toISOString(),
+          callsign,
+          tool: input.tool_name,
+          action: "deny",
+          why: rule.why,
+          pattern: rule.pattern,
+        });
+        refresh();
+        return json(res, 200, reply);
+      }
+      if (rule?.action === "terminal") {
+        state.appendRuleAnswer({
+          time: new Date().toISOString(),
+          callsign,
+          tool: input.tool_name,
+          action: "terminal",
+          pattern: rule.pattern,
+        });
+        refresh();
+        return res.writeHead(200).end();
+      }
+    }
     // Permission prompts race the terminal's own dialog, so they are always held; questions and plans block the terminal
     // until the hook replies, so they are held only while you are away.
-    if (!kind || typeof input.session_id !== "string" || typeof input.transcript_path !== "string" || (kind !== "permission" && !away))
+    if (kind !== "permission" && !away)
       return res.writeHead(200).end();
     res.writeHead(200, { "content-type": "application/json" }).flushHeaders();
     const beat = setInterval(() => res.write(" "), HEARTBEAT_MS);
-    const d = broker.hold(input, kind, air.callsignFor(input.transcript_path, input.session_id), (body) => {
+    const d = broker.hold(input, kind, callsign, (body) => {
       clearInterval(beat);
       if (!res.writableEnded) res.end(body ? JSON.stringify(body) : "");
     });

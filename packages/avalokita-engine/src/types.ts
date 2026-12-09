@@ -83,6 +83,9 @@ export interface Usage {
   cost?: number;
 }
 
+/** Claude Code's hook timeout is 3600 s (`tracon hooks install`); replying first hands the prompt back to the terminal. */
+export const HOLD_MAX_MS = 3_500_000;
+
 /** A prompt a Claude Code hook holds open until a paired device answers it (POST /api/answer) or the terminal takes it back. */
 export interface Decision {
   id: string;
@@ -124,6 +127,23 @@ export interface Account {
   costUsd?: number;
   /** ISO time of the mirror's last reading */
   updatedAt?: string;
+  /** Remaining weekly quota per day until reset (percentage points/day), when weekly quota is known. */
+  roomPerDay?: number;
+  /** True on the single best account to use next. */
+  nextToUse?: boolean;
+}
+
+export type PermissionRule =
+  | { tool: string; pattern: string; action: "deny"; why: string }
+  | { tool: string; pattern: string; action: "terminal" };
+
+export interface RuleAnswer {
+  time: string;
+  callsign: string;
+  tool: string;
+  action: "deny" | "terminal";
+  why?: string;
+  pattern: string;
 }
 
 /** An owner's answer queued in the TRACON UI for a hub item (`hub-answers.jsonl`). */
@@ -141,4 +161,5 @@ export interface Snapshot {
   decisions: Decision[];
   away: { mode: AwayMode; away: boolean };
   hub?: HubSnapshot;
+  ruleAnswers?: RuleAnswer[];
 }

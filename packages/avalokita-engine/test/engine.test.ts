@@ -7,12 +7,12 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Airspace, parseTiers } from "../src/airspace.ts";
 import { COLLISION_WINDOW_MS, findCollisions } from "../src/collision.ts";
-import { parseQuotaFiles, readQuota, readUsage } from "../src/quota.ts";
+import { enrichAccounts, parseQuotaFiles, readQuota, readUsage, roomPerDay } from "../src/quota.ts";
 import { Flight, HOLD_AFTER_MS, MAX_TOOLS_PER_TURN, MAX_TURNS, promptSummary, toolAction, useKey } from "../src/normalizer.ts";
 import { costUsd } from "../src/prices.ts";
 import { parseAgyLine } from "../src/parsers/agy.ts";
 import { parseClaudeLine } from "../src/parsers/claude.ts";
-import { claudeProfiles } from "../src/scanners/claude.ts";
+import { claudeLiveSessions, claudeProfiles, isClaudeProcessAlive } from "../src/scanners/claude.ts";
 import { startEngine } from "../src/server.ts";
 import { State } from "../src/state.ts";
 import { Tailer } from "../src/tailers/tailer.ts";
@@ -1072,4 +1072,211 @@ test("server hub: close() while poll awaits idle() does not re-open hubWatcher o
   await new Promise((r) => setTimeout(r, 50));
   writeFileSync(join(hubDir, "OWNER_WORKS.md"), "# Owner works\n\n## Setup\n\n- [ ] `a` **A**\n");
   await new Promise((r) => setTimeout(r, 200));
+});
+
+test("process identity: rejects EPERM, non-claude/node processes, and reused PIDs", () => {
+  const lstart = "Thu Dec 10 03:00:00 2026";
+  const startedMs = Date.parse(lstart);
+  const okProbe = { kill0: () => {}, ps: () => `${lstart} /opt/homebrew/bin/claude\n` };
+
+  assert.equal(isClaudeProcessAlive(process.pid, { startedAt: startedMs }, okProbe), true);
+  assert.equal(isClaudeProcessAlive(process.pid, { procStart: "Thu  Dec 10 03:00:00 2026" }, okProbe), true);
+  assert.equal(isClaudeProcessAlive(process.pid, { startedAt: startedMs }, { kill0: () => {}, ps: () => `${lstart} node\n` }), true);
+
+  // EPERM is never treated as alive
+  const epermProbe = {
+    kill0: () => {
+      throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    },
+    ps: () => `${lstart} claude\n`,
+  };
+  assert.equal(isClaudeProcessAlive(1234, { startedAt: startedMs }, epermProbe), false);
+
+  // Non-claude / non-node process owning the PID
+  assert.equal(isClaudeProcessAlive(1234, { startedAt: startedMs }, { kill0: () => {}, ps: () => `${lstart} /usr/bin/python3\n` }), false);
+
+  // Reused PID (lstart does not match procStart, or > 120s away from startedAt)
+  assert.equal(isClaudeProcessAlive(1234, { procStart: "Thu Dec 10 02:00:00 2026" }, okProbe), false);
+  assert.equal(isClaudeProcessAlive(1234, { startedAt: startedMs - 121_000 }, okProbe), false);
+
+  // Real PID + fake sessions/<pid>.json files in a scratch profile dir
+  const profileDir = mkdtempSync(join(tmp, "pid-profile-"));
+  const sessionsDir = join(profileDir, "sessions");
+  mkdirSync(sessionsDir, { recursive: true });
+  writeFileSync(join(sessionsDir, "111.json"), JSON.stringify({ pid: 999999, sessionId: "dead-s", status: "busy" }));
+  writeFileSync(join(sessionsDir, "222.json"), JSON.stringify({ pid: process.pid, sessionId: "reused-s", status: "busy", startedAt: "2020-01-01T00:00:00Z" }));
+  writeFileSync(join(sessionsDir, "333.json"), JSON.stringify({ pid: process.pid, sessionId: "live-s", status: "idle" }));
+  const live = claudeLiveSessions(profileDir);
+  assert.equal(live.get("dead-s")?.alive, false);
+  assert.equal(live.get("reused-s")?.alive, false);
+  assert.equal(live.get("live-s")?.alive, true);
+});
+
+test("quota roomPerDay and nextToUse: computes daily room, skips 100%-used accounts, tie-breaks on 5-hour room", () => {
+  const now = Date.parse("2026-12-09T00:00:00Z");
+  const in4d = "2026-12-13T00:00:00Z";
+  const in10m = "2026-12-09T00:10:00Z";
+  assert.equal(roomPerDay(undefined, now), undefined);
+  assert.equal(roomPerDay({ pct: 50, resetsAt: in4d }, now), 12.5);
+  assert.equal(roomPerDay({ pct: 30 }, now), 10); // defaults to 7 days when resetsAt absent
+  assert.equal(roomPerDay({ pct: 90, resetsAt: in10m }, now), 240); // clamped to >= 1h left
+
+  const accounts = enrichAccounts(
+    [
+      { profile: "FULL5", tier: "pro_20", tokens: 0, fiveHour: { pct: 100 }, weekly: { pct: 10, resetsAt: in4d } },
+      { profile: "FULLW", tier: "pro_20", tokens: 0, fiveHour: { pct: 10 }, weekly: { pct: 100, resetsAt: in4d } },
+      { profile: "A", tier: "pro_20", tokens: 0, fiveHour: { pct: 60 }, weekly: { pct: 50, resetsAt: in4d } }, // 12.5%/d, 5h room 40
+      { profile: "B", tier: "team_100", tokens: 0, fiveHour: { pct: 20 }, weekly: { pct: 50, resetsAt: in4d } }, // 12.5%/d, 5h room 80 -> wins tie-break
+      { profile: "NO_WEEKLY", tier: "pro_20", tokens: 0, fiveHour: { pct: 0 } },
+    ],
+    now,
+  );
+  assert.equal(accounts.find((a) => a.profile === "A")?.roomPerDay, 12.5);
+  assert.equal(accounts.find((a) => a.profile === "NO_WEEKLY")?.roomPerDay, undefined);
+  assert.deepEqual(
+    accounts.filter((a) => a.nextToUse).map((a) => a.profile),
+    ["B"],
+  );
+
+  // Airspace.accounts() wires roomPerDay and nextToUse
+  const home = fakeHome();
+  const usageMain = join(tmp, "usage-main.md");
+  const usageBiz = join(tmp, "usage-biz.md");
+  writeFileSync(
+    usageMain,
+    `**5-hour window: 10% used.** Resets 2026-01-01 03:00 +00.\n**7-day window: 70% used.** Resets 2026-12-11 00:00 +00.\nUpdated: x (epoch ${now / 1000})\n`,
+  );
+  writeFileSync(
+    usageBiz,
+    `**5-hour window: 20% used.** Resets 2026-01-01 03:00 +00.\n**7-day window: 20% used.** Resets 2026-12-13 00:00 +00.\nUpdated: x (epoch ${now / 1000})\n`,
+  );
+  const air = new Airspace({ home, windowMs: Number.MAX_SAFE_INTEGER, quota: `=${usageMain},BIZ=${usageBiz}`, env: {} });
+  const wired = air.accounts(now);
+  assert.equal(wired.find((a) => a.profile === "BIZ")?.roomPerDay, 20);
+  assert.equal(wired.find((a) => a.profile === "BIZ")?.nextToUse, true);
+  assert.equal(wired.find((a) => a.profile === "")?.nextToUse, undefined);
+});
+
+test("server rules: deny-only rules reply/log immediately, terminal skips phone, malformed/non-permission fail open", async () => {
+  const home = fakeHome();
+  const stateDir = mkdtempSync(join(tmp, "rules-state-"));
+  const st = new State(stateDir);
+  st.saveRules([
+    { tool: "Bash", pattern: "^rm\\s+-rf", action: "deny", why: "Never run rm -rf" },
+    { tool: "Write", pattern: "/etc/", action: "terminal" },
+  ]);
+  const eng = await startEngine({ port: 0, remotePort: 0, home, windowMs: Number.MAX_SAFE_INTEGER, uiDist: join(tmp, "no-ui"), stateDir, idle: async () => 600, env: {} });
+  const secret = st.secret();
+  const tp = join(home, ".claude-biz", "projects", "-work-demo", "0000aaaa-1111-2222-3333-444455556666.jsonl");
+  const sid = "0000aaaa-1111-2222-3333-444455556666";
+  const hookReq = (body: object) => sockPost(eng.sock, "/hook/permission-request", body, { "x-tracon-secret": secret });
+  const preReq = (body: object) => sockPost(eng.sock, "/hook/pre-tool-use", body, { "x-tracon-secret": secret });
+  const snap = async () => (await (await fetch(`${eng.url}/api/flights`)).json()) as any;
+  try {
+    await sockPost(eng.sock, "/api/away", { mode: "on" }, { "x-tracon-secret": secret });
+
+    // 1. deny rule replies immediately with deny + why, logs to rule-answers.jsonl, shows in snapshot, never holds
+    const rDeny = await hookReq({ hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Bash", tool_input: { command: "rm -rf /tmp/x" } });
+    assert.equal(rDeny.status, 200);
+    assert.deepEqual(await rDeny.json(), {
+      hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "Never run rm -rf" } },
+    });
+
+    // 2. terminal rule replies empty 200 immediately (never held), logs to rule-answers.jsonl
+    const rTerm = await hookReq({ hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Write", tool_input: { file_path: "/etc/hosts" } });
+    assert.equal(rTerm.status, 200);
+    assert.equal(await rTerm.text(), "");
+
+    const s1 = await snap();
+    assert.equal(s1.decisions.length, 0);
+    assert.equal(s1.ruleAnswers.length, 2);
+    assert.equal(s1.ruleAnswers[0].action, "deny");
+    assert.equal(s1.ruleAnswers[0].why, "Never run rm -rf");
+    assert.equal(s1.ruleAnswers[1].action, "terminal");
+    assert.equal(statSync(join(stateDir, "rule-answers.jsonl")).mode & 0o777, 0o600);
+    assert.equal(st.ruleAnswers().length, 2);
+
+    // 3. question/plan prompts ignore rules.json even when input text matches a rule pattern
+    const qPending = preReq({
+      hook_event_name: "PreToolUse",
+      session_id: sid,
+      transcript_path: tp,
+      cwd: "/w",
+      tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question: "rm -rf /tmp/x?", options: [{ label: "No" }] }] },
+    });
+    const s2 = await waitFor(async () => ((await snap()).decisions.length === 1 ? snap() : undefined), "question held despite rules");
+    assert.equal(s2.decisions[0].kind, "question");
+    await fetch(`${eng.url}/api/answer`, {
+      method: "POST",
+      headers: { "x-tracon-secret": secret },
+      body: JSON.stringify({ id: s2.decisions[0].id, kind: "question", answers: { "rm -rf /tmp/x?": "No" } }),
+    });
+    await qPending;
+
+    // 4. no match holds permission normally
+    const pPending = hookReq({ hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Bash", tool_input: { command: "npm test" } });
+    const s3 = await waitFor(async () => ((await snap()).decisions.length === 1 ? snap() : undefined), "unmatched permission held");
+    await fetch(`${eng.url}/api/answer`, {
+      method: "POST",
+      headers: { "x-tracon-secret": secret },
+      body: JSON.stringify({ id: s3.decisions[0].id, kind: "permission", allow: true }),
+    });
+    await pPending;
+
+    // 5. malformed rules.json ("allow", bad regex, bad JSON) results in no rules and never breaks prompts
+    for (const bad of [
+      "{bad json",
+      JSON.stringify([{ tool: "Bash", pattern: ".*", action: "allow" }]),
+      JSON.stringify([{ tool: "Bash", pattern: "[", action: "deny", why: "bad" }]),
+    ]) {
+      writeFileSync(join(stateDir, "rules.json"), bad);
+      const pBad = hookReq({ hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Bash", tool_input: { command: "rm -rf /tmp/x" } });
+      const sBad = await waitFor(async () => ((await snap()).decisions.length === 1 ? snap() : undefined), "malformed rules fail open");
+      await fetch(`${eng.url}/api/answer`, {
+        method: "POST",
+        headers: { "x-tracon-secret": secret },
+        body: JSON.stringify({ id: sBad.decisions[0].id, kind: "permission", allow: false }),
+      });
+      await pBad;
+    }
+  } finally {
+    eng.close();
+  }
+});
+
+test("CLI contract: --json on status/hub list and fixed exit codes (0, 2, 3, 4)", async () => {
+  const stateDir = mkdtempSync(join(tmp, "cli-contract-state-"));
+  const home = fakeHome();
+  const port = await freePort();
+  const rPort = await freePort();
+  const env = { HOME: home, TRACON_STATE: stateDir, TRACON_PORT: String(port), TRACON_REMOTE_PORT: String(rPort) };
+
+  // exit 2: unknown command and bad flags
+  assert.equal((await tracon(["nope"], env).exited).code, 2);
+  assert.equal((await tracon(["status", "--bogus"], env).exited).code, 2);
+
+  // exit 4: engine not running for engine-only ops (`status`, `away`)
+  const noEngStatus = await tracon(["status", "--json"], env).exited;
+  assert.equal(noEngStatus.code, 4);
+  assert.equal(JSON.parse(noEngStatus.err).code, 4);
+  assert.equal((await tracon(["away", "on"], env).exited).code, 4);
+
+  // exit 3: missing hub on `hub list` / `hub register`
+  const noHub = await tracon(["hub", "list", "--json"], env).exited;
+  assert.equal(noHub.code, 3);
+  assert.equal(JSON.parse(noHub.err).code, 3);
+  assert.equal((await tracon(["hub", "register"], env).exited).code, 3);
+
+  // exit 0 + valid JSON on `status --json` when engine is running
+  const eng = await startEngine({ port, remotePort: rPort, home, windowMs: Number.MAX_SAFE_INTEGER, uiDist: join(tmp, "no-ui"), stateDir, env: {} });
+  try {
+    const st = await tracon(["status", "--json"], env).exited;
+    assert.equal(st.code, 0, st.err);
+    const parsed = JSON.parse(st.out);
+    assert.equal(parsed.flights.length, 2);
+    assert.ok(Array.isArray(parsed.accounts));
+  } finally {
+    eng.close();
+  }
 });

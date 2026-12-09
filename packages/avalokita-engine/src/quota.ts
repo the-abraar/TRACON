@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Account, QuotaWindow } from "./types.ts";
 
 const FIVE_HOURS_MS = 5 * 60 * 60_000;
+const DAY_MS = 86_400_000;
 
 /**
  * TRACON_QUOTA="HAT=/path/usage.md" maps a profile suffix ("" is ~/.claude) to a usage mirror that the profile's
@@ -50,3 +51,43 @@ export function readUsage(path: string, now: number): Pick<Account, "fiveHour" |
 
 /** The 5-hour used percentage from a usage mirror, or undefined when unknown or reset. */
 export const readQuota = (path: string, now: number): number | undefined => readUsage(path, now)?.fiveHour?.pct;
+
+/** Remaining weekly percentage points per day until reset (clamped to >= 1h left, defaulting to 7d when resetsAt is absent). */
+export function roomPerDay(weekly: QuotaWindow | undefined, now = Date.now()): number | undefined {
+  if (!weekly) return undefined;
+  let daysLeft = 7;
+  if (weekly.resetsAt) {
+    const resetsMs = Date.parse(weekly.resetsAt);
+    if (Number.isFinite(resetsMs)) daysLeft = Math.max(1 / 24, (resetsMs - now) / DAY_MS);
+  }
+  const room = Math.max(0, 100 - weekly.pct) / daysLeft;
+  return Math.round(room * 10) / 10;
+}
+
+/** Adds `roomPerDay` to each account with a weekly window and sets `nextToUse: true` on the single best account. */
+export function enrichAccounts(accounts: Account[], now = Date.now()): Account[] {
+  const enriched: Account[] = accounts.map((a) => {
+    const rpd = roomPerDay(a.weekly, now);
+    const { nextToUse: _, ...rest } = a;
+    return rpd === undefined ? rest : { ...rest, roomPerDay: rpd };
+  });
+  let bestIdx = -1;
+  for (let i = 0; i < enriched.length; i++) {
+    const a = enriched[i]!;
+    if (a.roomPerDay === undefined || !a.weekly || a.weekly.pct >= 100 || (a.fiveHour?.pct ?? 0) >= 100) continue;
+    if (bestIdx < 0) {
+      bestIdx = i;
+      continue;
+    }
+    const best = enriched[bestIdx]!;
+    if (a.roomPerDay > best.roomPerDay!) {
+      bestIdx = i;
+    } else if (a.roomPerDay === best.roomPerDay!) {
+      const aFiveRoom = 100 - (a.fiveHour?.pct ?? 0);
+      const bestFiveRoom = 100 - (best.fiveHour?.pct ?? 0);
+      if (aFiveRoom > bestFiveRoom) bestIdx = i;
+    }
+  }
+  if (bestIdx >= 0) enriched[bestIdx] = { ...enriched[bestIdx]!, nextToUse: true };
+  return enriched;
+}

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { Answer, Decision } from "./types.ts";
+import { HOLD_MAX_MS, type Answer, type Decision } from "./types.ts";
+export { HOLD_MAX_MS };
 
 /** The fields of a Claude Code hook body that the broker uses. */
 export interface HookInput {
@@ -11,8 +12,6 @@ export interface HookInput {
   tool_input: Record<string, unknown>;
 }
 
-/** Claude Code's hook timeout is 3600 s (`tracon hooks install`); replying first hands the prompt back to the terminal. */
-export const HOLD_MAX_MS = 3_500_000;
 const MAX_TEXT = 4000;
 
 /** Which hook calls the broker holds. AskUserQuestion and ExitPlanMode come through PreToolUse only. */

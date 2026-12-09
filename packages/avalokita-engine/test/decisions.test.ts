@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { isAway } from "../src/away.ts";
 import { decisionKind, Decisions, HOLD_MAX_MS, hookReply, type HookInput } from "../src/decisions.ts";
 import { parseSubscription, pushBody } from "../src/push.ts";
+import { matchPermissionRule, parseRuleAnswers, parseRules, ruleInputText } from "../src/rules.ts";
 import type { Decision } from "../src/types.ts";
 
 const questions = [
@@ -110,4 +111,43 @@ test("push: one short line per kind (lock screens show it), and only well-formed
   assert.deepEqual(parseSubscription({ endpoint: "https://push.example/1", keys, extra: 1 }), { endpoint: "https://push.example/1", keys });
   assert.equal(parseSubscription({ endpoint: "http://push.example/1", keys }), undefined);
   assert.equal(parseSubscription({ endpoint: "https://push.example/1" }), undefined);
+});
+
+test("rules: parseRules accepts deny/terminal only, rejects allow/malformed, matchPermissionRule matches safely", () => {
+  assert.deepEqual(parseRules(""), []);
+  assert.deepEqual(parseRules("{not json"), []);
+  assert.deepEqual(parseRules('{"not":"an array"}'), []);
+  // unknown action like "allow", missing why on deny, and invalid regex are all dropped
+  const rules = parseRules(
+    JSON.stringify([
+      { tool: "Bash", pattern: ".*", action: "allow" },
+      { tool: "Bash", pattern: "rm", action: "deny" },
+      { tool: "Bash", pattern: "[", action: "deny", why: "broken regex" },
+      { tool: "Bash", pattern: "^rm\\s+-rf", action: "deny", why: "never rm -rf" },
+      { tool: "*", pattern: "dangerouslyDisableSandbox.:true", action: "terminal" },
+    ]),
+  );
+  assert.deepEqual(rules, [
+    { tool: "Bash", pattern: "^rm\\s+-rf", action: "deny", why: "never rm -rf" },
+    { tool: "*", pattern: "dangerouslyDisableSandbox.:true", action: "terminal" },
+  ]);
+
+  assert.match(ruleInputText({ command: "rm -rf /tmp/x" }), /^rm -rf \/tmp\/x\n/);
+  assert.deepEqual(matchPermissionRule(rules, "Bash", { command: "rm -rf /tmp/x" }), rules[0]);
+  assert.deepEqual(matchPermissionRule(rules, "Write", { file_path: "/a", dangerouslyDisableSandbox: true }), rules[1]);
+  assert.equal(matchPermissionRule(rules, "Bash", { command: "npm test" }), undefined);
+
+  // even if a caller constructs an invalid regex or "allow" rule in memory, matchPermissionRule skips it
+  const unsafe = [
+    { tool: "Bash", pattern: "[", action: "deny", why: "bad" },
+    { tool: "Bash", pattern: ".*", action: "allow" },
+  ] as unknown as Parameters<typeof matchPermissionRule>[0];
+  assert.equal(matchPermissionRule(unsafe, "Bash", { command: "ls" }), undefined);
+
+  assert.deepEqual(
+    parseRuleAnswers(
+      `${JSON.stringify({ time: "2026-12-09T00:00:00Z", callsign: "CL-A", tool: "Bash", action: "deny", why: "no", pattern: "rm" })}\nbad json\n${JSON.stringify({ time: "t", callsign: "c", tool: "Bash", action: "allow", pattern: "x" })}\n`,
+    ),
+    [{ time: "2026-12-09T00:00:00Z", callsign: "CL-A", tool: "Bash", action: "deny", why: "no", pattern: "rm" }],
+  );
 });
