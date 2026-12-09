@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,8 +23,14 @@ function same(given: string | undefined, want: string | undefined): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** rule-answers.jsonl is a display log: past RULE_LOG_MAX lines it is cut back to the newest RULE_LOG_KEEP. */
+export const RULE_LOG_MAX = 500;
+export const RULE_LOG_KEEP = 200;
+
 export class State {
   readonly dir: string;
+  /** ruleAnswers() parsed once per file version (size + mtime), since the engine reads it on every refresh. */
+  private ruleCache?: { key: string; answers: RuleAnswer[] };
   /** The Unix socket the hooks (`tracon hook`) talk to. */
   readonly sock: string;
 
@@ -99,12 +105,27 @@ export class State {
   /** Appends a rule-made permission answer to `rule-answers.jsonl` (0600 inside 0700 state dir). */
   appendRuleAnswer(entry: RuleAnswer): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    appendFileSync(join(this.dir, "rule-answers.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+    const file = join(this.dir, "rule-answers.jsonl");
+    appendFileSync(file, JSON.stringify(entry) + "\n", { mode: 0o600 });
+    const lines = (this.read("rule-answers.jsonl") ?? "").split("\n").filter((l) => l.trim());
+    if (lines.length <= RULE_LOG_MAX) return;
+    // rotate: write the newest lines aside, then rename over, so a crash never leaves a torn log
+    const tmp = join(this.dir, `rule-answers.${process.pid}.tmp`);
+    writeFileSync(tmp, lines.slice(-RULE_LOG_KEEP).join("\n") + "\n", { mode: 0o600 });
+    renameSync(tmp, file);
   }
 
   /** Reads rule-made permission answers from `rule-answers.jsonl`, skipping blank or corrupt lines. */
   ruleAnswers(): RuleAnswer[] {
-    return parseRuleAnswers(this.read("rule-answers.jsonl") ?? "");
+    let key: string;
+    try {
+      const st = statSync(join(this.dir, "rule-answers.jsonl"));
+      key = `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return [];
+    }
+    if (this.ruleCache?.key !== key) this.ruleCache = { key, answers: parseRuleAnswers(this.read("rule-answers.jsonl") ?? "") };
+    return this.ruleCache.answers;
   }
 
   token(): string | undefined {

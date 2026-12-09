@@ -48,7 +48,7 @@
 
 ### One writer per file
 
-Every TRACON-written file has **exactly one** designated writer module in `packages/*/src` and `packages/*/bin` (enforced by `one-writer` in `scripts/check.sh`). Event and answer logs (`inbox.jsonl`, `hub-answers.jsonl`, `rule-answers.jsonl`) are **append-only**; current state is folded from them on read rather than mutated in place.
+Every TRACON-written file has **exactly one** designated writer module in `packages/*/src` and `packages/*/bin` (enforced by `one-writer` in `scripts/check.sh`). Event and answer logs (`inbox.jsonl`, `hub-answers.jsonl`, `rule-answers.jsonl`) are **append-only**, except that `rule-answers.jsonl` (a display log) is cut back to its newest 200 lines once it passes 500; current state is folded from them on read rather than mutated in place.
 
 | File(s) | Designated writer module | Notes |
 |---|---|---|

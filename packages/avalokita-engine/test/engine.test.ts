@@ -14,7 +14,7 @@ import { parseAgyLine } from "../src/parsers/agy.ts";
 import { parseClaudeLine } from "../src/parsers/claude.ts";
 import { claudeLiveSessions, claudeProfiles, isClaudeProcessAlive } from "../src/scanners/claude.ts";
 import { startEngine } from "../src/server.ts";
-import { State } from "../src/state.ts";
+import { RULE_LOG_KEEP, RULE_LOG_MAX, State } from "../src/state.ts";
 import { Tailer } from "../src/tailers/tailer.ts";
 import type { ParsedEvent } from "../src/types.ts";
 import { WebSocket } from "ws";
@@ -1292,4 +1292,19 @@ test("CLI contract: --json on status/hub list and fixed exit codes (0, 2, 3, 4)"
   } finally {
     eng.close();
   }
+});
+
+test("rule-answers.jsonl rotates past RULE_LOG_MAX lines, keeps the newest, and ruleAnswers() follows the file", () => {
+  const dir = mkdtempSync(join(tmp, "rule-rotate-"));
+  const st = new State(dir);
+  const entry = (i: number) => ({ time: new Date(i).toISOString(), callsign: `CL-${i}`, tool: "Bash", action: "deny" as const, why: "no", pattern: "rm" });
+  for (let i = 0; i < RULE_LOG_MAX; i++) st.appendRuleAnswer(entry(i));
+  assert.equal(st.ruleAnswers().length, RULE_LOG_MAX);
+  st.appendRuleAnswer(entry(RULE_LOG_MAX));
+  const after = st.ruleAnswers();
+  assert.equal(after.length, RULE_LOG_KEEP);
+  assert.equal(after.at(-1)!.callsign, `CL-${RULE_LOG_MAX}`);
+  assert.equal(after[0]!.callsign, `CL-${RULE_LOG_MAX + 1 - RULE_LOG_KEEP}`);
+  assert.equal(statSync(join(dir, "rule-answers.jsonl")).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".tmp")), []);
 });
