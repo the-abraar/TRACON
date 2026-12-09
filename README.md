@@ -80,7 +80,7 @@ At the core of Tracon sits the **Avalokita Engine**, named after *Avalokiteśvar
 The Avalokita Engine is a small read-only background process that:
 1. **Watches**: Tails every Claude Code profile's session transcripts (`~/.claude*/projects/**/*.jsonl`), Claude Code's live-session pid files, and Antigravity brain transcripts, through FSEvents plus a 2-second poll. It never writes to those directories and needs no changes to your CLI tools.
 2. **Normalizes**: Converts Claude Code and Antigravity events into one `FlightPacket` per session (schema in PLAN.md section 3.3).
-3. **Broadcasts**: Pushes the whole airspace as `{"flights": FlightPacket[], "decisions": Decision[], "away": {...}}` over `ws://127.0.0.1:4040/ws` whenever it changes, and serves the same snapshot at `GET /api/flights`.
+3. **Broadcasts**: Pushes the whole airspace as `{"flights": FlightPacket[], "accounts": Account[], "decisions": Decision[], "away": {...}, "hub": HubSnapshot}` over `ws://127.0.0.1:4040/ws` whenever it changes, and serves the same snapshot at `GET /api/flights` (plus `GET /api/hub` for the hub snapshot alone).
 4. **Traces**: Keeps a bounded execution DAG per flight (the last 40 turns, up to 100 tool calls each) and serves it on demand at `GET /api/trace?flight=<callsign>` as `{"nodes": TraceNode[]}` (schema in `packages/avalokita-engine/src/types.ts`).
 5. **Holds decisions** (opt-in, `tracon hooks install`): Claude Code's command hooks (`tracon hook`) send each question, plan approval and permission prompt to the engine, which holds it until a paired device answers or the terminal takes it back. See [Partner App](#-partner-app-answer-from-anywhere).
 
@@ -127,7 +127,7 @@ Tracon features a dual-mode presentation layer suited for both deep technical an
 
 ## 🏗️ Technical Architecture
 
-Target architecture. Built today: scanner, tailer, normalizer, WebSocket/REST server, the fleet cards, the execution DAG, the holding alerter, the TCAS collision detector (`collision.ts`) and the quota reader (`quota.ts`). Not built: burn-rate forecasting and the Ops Lounge. Layout: `packages/avalokita-engine` (engine), `packages/tracon-ui` (Flight Deck, also the installable partner app), `packages/tracon-cli` (`tracon [tui] | start | status | away | pair | hooks`).
+Target architecture. Built today: scanner, tailer, normalizer, WebSocket/REST server, the fleet cards, the execution DAG, the holding alerter, the TCAS collision detector (`collision.ts`), the quota reader (`quota.ts`), and the TRACON Hub view and plugin integration. Not built: burn-rate forecasting and the Ops Lounge. Layout: `packages/avalokita-engine` (engine), `packages/tracon-ui` (Flight Deck, also the installable partner app), `packages/tracon-cli` (`tracon [tui] | setup | start | status | doctor | weekly | away | pair | hooks | secret | service | hub | mcp`), `plugin/` (Claude Code marketplace plugin).
 
 ```mermaid
 flowchart TD
@@ -183,7 +183,7 @@ flowchart TD
 
 ## ⚡ Quick Start
 
-Needs Node.js 23.6 or newer (the engine is TypeScript run by Node's type stripping). Not published to npm. The Homebrew formula above installs release `beta_0.1`, which predates `pair`, `hooks` and `away`; for those, run it from the repo.
+Needs Node.js 23.6 or newer (the engine is TypeScript run by Node's type stripping). Not published to npm. The Homebrew formula above currently installs release `beta_0.1`, which predates `pair`, `hooks`, `away`, `doctor`, `service`, `weekly`, `setup`, `hub`, and `mcp`; until `beta_0.2` ships, run those from the repo.
 
 ```bash
 npm ci
@@ -201,20 +201,20 @@ scripts/check.sh                               # typecheck, read-only guard, tes
 
 **`tracon weekly [--days 7] [--log path/to/LOG.md] [--skip DIR]...`** prints a markdown report of the last N days of Claude sessions across every `~/.claude*` profile, per git repo (agent worktrees count as their repo): sessions, active time (gaps over 5 min count as idle), tool calls and files edited; the `agent/*` branches created in the window and every worktree left in `<repo>/.claude/worktrees/`, each with whether its branch is merged into the default branch (by ancestry, so squash merges show as unmerged). With `--log`, it lists branches the log never names and repos with edits but no log entry in the window. `--skip` leaves paths out (and runs no git there). It only reads, and prints no prompt text or tool input.
 
-**`tracon doctor`** prints one `ok` / `warn` / `FAIL` line per check and exits 1 if anything failed: the launchd agent and whether its `TRACON_*` variables match your shell, the engine on both ports, its checkout against `origin/main` (as of your last `git fetch`), the TRACON hooks in every profile (old HTTP hooks, or a hook pointing at a path that no longer exists, fail), every other hook script (settings and enabled plugins) and MCP server command each profile runs (a missing one warns), the local secret, pairing and push subscriptions, Tailscale and its `serve` mapping, each profile's usage mirror age, and `TRACON_TIERS`. It only reads, and prints no secret, token or push endpoint.
+**`tracon doctor`** prints one `ok` / `warn` / `FAIL` line per check and exits 1 if anything failed: both launchd agents (`com.blackbird.tracon` and `com.blackbird.tracon.sync`) and whether the engine plist's `TRACON_*` variables match your shell, the engine on both ports, its checkout against `origin/main` (as of your last `git fetch`), the TRACON hooks and `tracon@tracon` plugin status in every profile (old HTTP hooks, or a hook pointing at a path that no longer exists, fail), every other hook script (settings and enabled plugins) and MCP server command each profile runs (a missing one warns), the local secret, pairing, push subscriptions, the configured hub folder, Tailscale and its `serve` mapping, each profile's usage mirror age, and `TRACON_TIERS`. It only reads, and prints no secret, token or push endpoint.
 
-**`tracon hub init [DIR]`** (preview) makes a hub: a git folder (default `~/tracon-hub`) of plain markdown lists that you and your agents share. `OWNER_WORKS.md` holds what only you can do, in the lanes Urgent, Decisions, Setup and Review; `AGENT_WORKS.md` holds what agents can do, in Ready, Needs go, Together and Waiting on owner; done items move to `LOG.md`. Each item is one line: ``- [ ] `id` **Title** (project, due 2026-12-20, urgent): detail``. `tracon hub register [DIR] [--cadence manual|exit|daily|weekly]` adds a project, `tracon hub list` prints the open items. `tracon hub capture` (for a SessionEnd hook) records one line per session that ran in a registered project (time, session id, folder, branch, commit; never prompt text), and `tracon hub nudge` (for a SessionStart hook) prints one line when a project has sessions not yet worked into the lists. `tracon mcp` serves the hub to Claude Code as an MCP server over stdio (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`), so agents change the lists without breaking the format. The plugin that wires all of this up in one step is not built yet.
+**[TRACON Hub](#-hub-owner--agent-work-lists)**: a shared, plain-markdown work hub (`OWNER_WORKS.md`, `AGENT_WORKS.md`, `LOG.md`) wired into Claude Code via `tracon setup` and the `tracon@tracon` plugin (hooks, stdio MCP server, and `/tracon:*` skills) and surfaced in the Flight Deck's **HUB** tab. See [Hub (Owner & Agent Work Lists)](#-hub-owner--agent-work-lists) below for setup, lanes, commands, cadence costs, and privacy.
 
-**Start at login** (macOS launchd; restarts the engine if it dies). Run `npm run build -w tracon-ui` once (from source) so the engine has a Flight Deck to serve, then:
+**Start at login** (macOS launchd; restarts the engine if it dies, and schedules periodic hub syncs). Run `npm run build -w tracon-ui` once (from source) so the engine has a Flight Deck to serve, then:
 
 ```bash
-tracon service install     # writes ~/Library/LaunchAgents/com.blackbird.tracon.plist (KeepAlive, RunAtLoad) and loads it; re-run after moving the checkout or node
-tracon service status      # running, with a pid; log: ~/Library/Logs/tracon.log
-launchctl kickstart -k gui/$(id -u)/com.blackbird.tracon   # restart after pulling new code
-tracon service uninstall   # stop it and remove the plist
+tracon service install     # writes and loads com.blackbird.tracon.plist (KeepAlive, RunAtLoad) and com.blackbird.tracon.sync.plist (StartInterval=300s, RunAtLoad=false); re-run after moving the checkout or node
+tracon service status      # status and logs for both agents: ~/Library/Logs/tracon.log and ~/Library/Logs/tracon-sync.log
+launchctl kickstart -k gui/$(id -u)/com.blackbird.tracon   # restart the engine after pulling new code
+tracon service uninstall   # stop and remove both LaunchAgent plists
 ```
 
-`tracon service install --dry-run` prints the plist and the launchctl commands without running them. The `TRACON_*` variables set in the installing shell (`TRACON_PORT`, `TRACON_REMOTE_PORT`, `TRACON_STATE`, ...) go into the plist's `EnvironmentVariables`, so set them before you install. Stop a hand-started engine first, or the launchd one can't bind the port: it logs `port 4040 is in use by another process (lsof -iTCP:4040)`, exits, and launchd retries every 10 s until the port is free.
+`tracon service install --dry-run` prints both plists and the `launchctl` commands without running them. The `TRACON_*` variables set in the installing shell (`TRACON_PORT`, `TRACON_REMOTE_PORT`, `TRACON_STATE`, `TRACON_HUB`, ...) go into both plists' `EnvironmentVariables` (the sync plist also keeps `PATH` and `CLAUDE_CONFIG_DIR`), so set them before you install. Stop a hand-started engine first, or the launchd one can't bind the port: it logs `port 4040 is in use by another process (lsof -iTCP:4040)`, exits, and launchd retries every 10 s until the port is free.
 
 ### Using the Flight Deck
 
@@ -234,7 +234,7 @@ Optional environment variables:
 **Handover**: when a session's 5-hour quota passes the threshold, its card offers "OUT OF TOKENS? HAND OVER". It copies a markdown brief (working directory, state and tool in flight, recent turns, transcript path, the Claude memory folder and its `MEMORY.md` index) to paste into a new session or another agent. The same text is `GET /api/handover?flight=<callsign>`. It needs a quota reading, so only profiles with a `TRACON_QUOTA` mirror get the button.
 - `TRACON_WINDOW_MIN=30`: how long after its last transcript line a session stays on the radar.
 - `TRACON_PORT=4040` (also read by `tracon status`), and `CLAUDE_CONFIG_DIR` (also scanned).
-- `TRACON_REMOTE_PORT=4041`: the listener `tailscale serve` publishes to paired devices. It answers only requests whose `Host` is loopback or a `*.ts.net` name; `TRACON_REMOTE_HOST=deck.example,other.example` replaces the `*.ts.net` rule if you put another front end before it. `TRACON_STATE=~/.config/tracon`: the device token, the local secret, web-push keys, subscribed devices, settings backups and the hooks' socket `engine.sock`. Set it before `tracon hooks install`, which pins a non-default one in the hook command. Keep the path short: on macOS `<TRACON_STATE>/engine.sock` must stay under 104 bytes, or the engine won't start.
+- `TRACON_REMOTE_PORT=4041`: the listener `tailscale serve` publishes to paired devices. It answers only requests whose `Host` is loopback or a `*.ts.net` name; `TRACON_REMOTE_HOST=deck.example,other.example` replaces the `*.ts.net` rule if you put another front end before it. `TRACON_STATE=~/.config/tracon`: the device token, the local secret, web-push keys, subscribed devices, hidden accounts (`accounts.json`), hub pointer (`hub.json`), queued hub answers (`hub-answers.jsonl`), periodic sync lock (`hub-sync.lock`), settings backups and the hooks' socket `engine.sock`. Set it before `tracon hooks install` or `tracon setup`, which pin a non-default one. Keep the path short: on macOS `<TRACON_STATE>/engine.sock` must stay under 104 bytes, or the engine won't start. Set `TRACON_HUB` to override the hub directory stored in `<TRACON_STATE>/hub.json`.
 
 For UI work, `npm run dev:ui` serves the deck through Vite and proxies to a running engine.
 
@@ -283,6 +283,92 @@ Who can do what (the trust model):
 | A program running as your own user (another agent's shell, an install script) | Yes | Yes: it can read the secret like you can. TRACON trusts your user account, as Claude Code's own `settings.json` does |
 
 The local secret lives in two places: `~/.config/tracon/secret` and the deck page served on `127.0.0.1:4040`. Hooks installed before 2026-11 wrote it into each profile's `settings.json` (and so into the settings backups in `~/.config/tracon/backups`), readable by other users: run `tracon hooks install` again. It removes the secret from `settings.json`, makes the file 0600 and rotates the secret, so the copies in old backups stop working.
+
+---
+
+## 🗂️ Hub (Owner & Agent Work Lists)
+
+**TRACON Hub** is a plain-markdown git folder that you and your Claude Code agents share across repositories, wired up by the `tracon@tracon` Claude Code plugin and surfaced in the Flight Deck's **HUB** tab.
+
+### Install
+
+- **Homebrew + one-step setup (macOS, starting with `beta_0.2`; until `beta_0.2` ships, run from source below):**
+  ```bash
+  brew install the-abraar/tap/tracon && tracon setup
+  ```
+- **From source:**
+  ```bash
+  node packages/tracon-cli/bin/tracon.js setup [--dry-run]
+  ```
+- **Plugin only (inside Claude Code):**
+  ```text
+  /plugin install tracon --marketplace the-abraar/TRACON
+  ```
+
+`tracon setup` discovers every Claude Code profile under `~/.claude`, `~/.claude-*`, and `CLAUDE_CONFIG_DIR` that has a `projects/` directory and configures:
+1. **Plugin (`tracon@tracon`):** backs up any existing `settings.json` to `<TRACON_STATE>/backups` (default `~/.config/tracon/backups`), adds the marketplace (`TRACON_MARKETPLACE`, else the local checkout when `.claude-plugin/marketplace.json` is present, else `the-abraar/TRACON`), and installs `tracon@tracon` (`--scope user -y`, pinning `tracon_bin` plus `tracon_entry` / `tracon_state` when needed) so hooks and MCP tools run without depending on interactive shell `PATH`.
+2. **Held-prompt hooks:** rotates `<TRACON_STATE>/secret` and installs `PreToolUse` and `PermissionRequest` command hooks into each profile's `settings.json` (with pre-change backups).
+3. **macOS LaunchAgents:** installs and loads both `com.blackbird.tracon` (engine daemon) and `com.blackbird.tracon.sync` (periodic due hub sync).
+
+After installing, run `/tracon:setup` in Claude Code to initialize your hub folder (default `~/tracon-hub`), then run `tracon doctor` to verify all checks pass.
+
+### Lanes & markdown format
+
+Your hub lives in a plain-markdown git repository (default `~/tracon-hub`, recorded in `<TRACON_STATE>/hub.json` and overridable with `TRACON_HUB`):
+
+- `OWNER_WORKS.md` — human-only actions in four lanes: `Urgent`, `Decisions`, `Setup`, `Review`.
+- `AGENT_WORKS.md` — agent work in four lanes: `Ready`, `Needs go`, `Together`, `Waiting on owner`.
+- `LOG.md` — done items grouped under `## YYYY-MM-DD` headings, newest day first.
+- `projects.json` — registered project directories, sync cadences, and `lastSync` / `lastHead` checkpoints.
+- `inbox.jsonl` — lightweight session-exit metadata captured for registered projects.
+
+Each open item is one markdown line under a `## <Lane>` heading:
+
+```markdown
+- [ ] `fix-checkout-vat` **Fix VAT rounding on checkout** (billing-site, due 2026-12-20, urgent): invoice total differs by 1 cent
+```
+
+General syntax: ``- [ ] `id` **Title** (project, due YYYY-MM-DD, urgent): detail`` (`project`, `due YYYY-MM-DD`, `urgent`, and `: detail` are optional).
+
+In the Flight Deck and Partner App, switch to the **HUB** tab in the header bar (badged with the count of urgent items and unanswered decisions):
+- **Projects strip:** shows each registered project's cadence, pending captured-session count, and last sync time.
+- **Urgent view:** aggregates open items in the `Urgent` lane, items flagged `urgent`, or items due within 3 days (including overdue items).
+- **Decisions view:** merges live held Claude Code prompts (`LIVE · HELD PROMPT`, answered via `POST /api/answer`) with queued markdown decisions from `OWNER_WORKS.md`'s `Decisions` lane (`QUEUED · FROM FILE`).
+- **Queued UI answers (`GET /api/hub`, `POST /api/hub/answer`):** the Avalokita Engine only reads the hub folder (`GET /api/hub` and the `hub` field in `/api/flights` and `/ws`). Answering a `Decisions` item in the local Flight Deck or a paired Tailscale device sends `POST /api/hub/answer` and appends `{id, answer, time, device}` to `~/.config/tracon/hub-answers.jsonl` (`0600`) without writing to your markdown files; `/tracon:sync` reads queued answers via `hub_inbox` and applies them on the next sync.
+
+### Commands
+
+**Claude Code plugin commands:**
+- `/tracon:setup` — initialize or connect the hub folder (`tracon hub init`), explain lanes and cadences, and verify with `tracon doctor`.
+- `/tracon:housekeeping` — register the current repo (`hub_register`), ask sync cadence once (`manual` default), inspect read-only, and seed initial items via `hub_add`.
+- `/tracon:sync [project]` — apply queued UI answers first, reconcile captured sessions and git commits/tags into the hub lists via `hub_update` and `hub_add`, then checkpoint with `hub_mark_synced`.
+- `/tracon:do [id]` — execute an item (highest-priority `Ready` item when `id` is omitted) in an isolated `.claude/worktrees/<id>` worktree on branch `agent/<id>`, run `./scripts/check.sh` or the repo's test/lint suite, commit locally (never pushes or merges), and update the hub (`Review`, `Waiting on owner`, or `done: true`).
+
+**CLI commands:**
+- `tracon setup [--dry-run]` — install the `tracon@tracon` plugin, held-prompt hooks, and macOS LaunchAgents across discovered profiles.
+- `tracon hub init [DIR]` — initialize a hub folder (default `~/tracon-hub`) and store its path in `<TRACON_STATE>/hub.json`.
+- `tracon hub register [DIR] [--cadence manual|exit|daily|weekly] [--name N]` — register a project folder (default current directory) and set its sync cadence.
+- `tracon hub list` — print open items grouped by lane.
+- `tracon hub sync --due [--dry-run]` — run headless `/tracon:sync` for registered projects whose cadence is due.
+- `tracon mcp` — serve hub tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`) over stdio JSON-RPC for the plugin.
+- `tracon service install|status|uninstall [--dry-run]` — install, inspect, or remove `com.blackbird.tracon` and `com.blackbird.tracon.sync` on macOS.
+- `tracon doctor` — run read-only diagnostics across LaunchAgents, engine listeners, checkout, hooks, plugin install, secrets, pairing, push, hub folder, Tailscale, usage mirrors, and tiers.
+
+### Cadence & token cost
+
+Each registered project uses one of four sync cadences: `manual` (default), `exit`, `daily`, or `weekly`.
+
+- **Zero-token hooks:** `SessionEnd` capture (`tracon hub capture`) and `SessionStart` nudges (`tracon hub nudge`) run locally in Node/shell and cost **0 tokens** (no model call).
+- **Automatic cadences (`exit`, `daily`, `weekly`) spend your tokens:** on macOS, `com.blackbird.tracon.sync` runs `tracon hub sync --due` every 5 minutes (`300` seconds). When a project is due (`exit` with unsynced `inbox.jsonl` events, or `daily` / `weekly` after 24 hours / 7 days with pending events, commits since `lastHead`, or queued UI answers), `tracon hub sync --due` acquires `~/.config/tracon/hub-sync.lock` (under `<TRACON_STATE>`) and launches headless Claude Code:
+  ```text
+  claude -p "/tracon:sync <project>" --no-session-persistence --tools Bash --permission-mode dontAsk --allowedTools ... --disallowedTools ...
+  ```
+  Headless sync is restricted via `--tools Bash --permission-mode dontAsk --allowedTools` and `--disallowedTools` to TRACON's MCP tools (`mcp__plugin_tracon_tracon__*`) and read-only `git` commands (`status`, `log`, `show`, `diff`, `tag`, `branch`, `rev-parse`, while blocking `commit`, `push`, `-c`, `--output`, `--ext-diff`, `--no-index`, `--git-dir`, and `--work-tree`), with `TRACON_HUB_SYNCING=1` set so the sync's own `SessionEnd` does not re-dirty `inbox.jsonl`. Because it launches `claude -p`, each automatic sync **spends your tokens**; keep `manual` when you only want `/tracon:sync` on demand.
+
+### Privacy
+
+- **What `tracon hub capture` (`SessionEnd`) records:** `{time, project, session, cwd, branch, head}` appended to `inbox.jsonl`, **only** when `cwd` is inside a project registered in `projects.json`.
+- **What capture never records:** prompt text, assistant replies, thinking traces, tool inputs or outputs, file contents, or any activity in unregistered repositories.
 
 ---
 
