@@ -1,17 +1,18 @@
 import type { PermissionRule, RuleAnswer } from "./types.ts";
 
 const TARGET_KEYS = ["command", "CommandLine", "file_path", "notebook_path", "path", "TargetFile", "AbsolutePath", "pattern", "query", "url"];
+const MAX_RULE_TEXT = 8192;
 
 function candidates(input: Record<string, unknown> | undefined): string[] {
   const out: string[] = [];
   if (input && typeof input === "object" && !Array.isArray(input)) {
     for (const k of TARGET_KEYS) {
       const v = input[k];
-      if (typeof v === "string" && v) out.push(v);
+      if (typeof v === "string" && v) out.push(v.slice(0, MAX_RULE_TEXT));
     }
   }
   try {
-    const json = JSON.stringify(input ?? {});
+    const json = JSON.stringify(input ?? {}).slice(0, MAX_RULE_TEXT);
     if (json) out.push(json);
   } catch {
     /* unserializable input: match targets only */

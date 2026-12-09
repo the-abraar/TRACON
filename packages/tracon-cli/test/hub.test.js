@@ -564,4 +564,13 @@ test("CLI: hub list --json outputs open items and rejects bad flags with exit 2"
 
   const badFlag = spawnSync(process.execPath, [cli, "hub", "list", "--bogus"], { encoding: "utf8", env: envClean });
   assert.equal(badFlag.status, 2);
+
+  assert.equal(spawnSync(process.execPath, [cli, "hub", "init", "--bogus"], { encoding: "utf8", env: envClean }).status, 2);
+  assert.equal(spawnSync(process.execPath, [cli, "hub", "register", "--bogus"], { encoding: "utf8", env: envClean }).status, 2);
+
+  const missingHub = spawnSync(process.execPath, [cli, "hub", "list", "--json"], {
+    encoding: "utf8",
+    env: { ...envClean, TRACON_HUB: join(tmp, "does-not-exist-hub") },
+  });
+  assert.equal(missingHub.status, 3);
 });

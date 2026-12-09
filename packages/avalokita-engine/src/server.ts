@@ -202,9 +202,10 @@ export async function startEngine(opts: EngineOptions = {}) {
     } catch {
       return json(res, 400, { error: "bad body" });
     }
-    const kind = decisionKind(String(input?.hook_event_name), String(input?.tool_name));
-    if (!kind || typeof input.session_id !== "string" || typeof input.transcript_path !== "string")
+    if (typeof input?.tool_name !== "string" || !input.tool_name.length || typeof input.session_id !== "string" || typeof input.transcript_path !== "string")
       return res.writeHead(200).end();
+    const kind = decisionKind(String(input.hook_event_name), input.tool_name);
+    if (!kind) return res.writeHead(200).end();
     const callsign = air.callsignFor(input.transcript_path, input.session_id);
     if (kind === "permission") {
       const rule = matchPermissionRule(state.rules(), input.tool_name, input.tool_input ?? {});

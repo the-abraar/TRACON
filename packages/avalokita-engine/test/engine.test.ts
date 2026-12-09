@@ -1240,6 +1240,14 @@ test("server rules: deny-only rules reply/log immediately, terminal skips phone,
       });
       await pBad;
     }
+
+    // 6. missing or empty tool_name fails open with empty 200 and holds nothing
+    for (const badTool of [undefined, ""]) {
+      const rMissing = await hookReq({ hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: badTool, tool_input: { command: "ls" } });
+      assert.equal(rMissing.status, 200);
+      assert.equal(await rMissing.text(), "");
+    }
+    assert.equal((await snap()).decisions.length, 0);
   } finally {
     eng.close();
   }

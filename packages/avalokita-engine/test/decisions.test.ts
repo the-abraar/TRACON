@@ -133,6 +133,14 @@ test("rules: parseRules accepts deny/terminal only, rejects allow/malformed, mat
   ]);
 
   assert.match(ruleInputText({ command: "rm -rf /tmp/x" }), /^rm -rf \/tmp\/x\n/);
+  assert.equal(
+    matchPermissionRule([{ tool: "Write", pattern: "SECRET_TAIL", action: "deny", why: "no" }], "Write", {
+      file_path: "/a",
+      content: "x".repeat(9000) + "SECRET_TAIL",
+    }),
+    undefined,
+    "regex matching is bounded to 8192 chars",
+  );
   assert.deepEqual(matchPermissionRule(rules, "Bash", { command: "rm -rf /tmp/x" }), rules[0]);
   assert.deepEqual(matchPermissionRule(rules, "Write", { file_path: "/a", dangerouslyDisableSandbox: true }), rules[1]);
   assert.equal(matchPermissionRule(rules, "Bash", { command: "npm test" }), undefined);

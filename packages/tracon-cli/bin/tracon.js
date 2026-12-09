@@ -3,7 +3,7 @@
 // (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -272,13 +272,21 @@ if (cmd === "hook") {
   const st = await state();
   const hub = await import("../src/hub.js");
   const opt = (name) => flags.find((f, i) => flags[i - 1] === name);
-  const pos = flags.slice(1).filter((f, i, a) => !f.startsWith("--") && !(a[i - 1] ?? "").startsWith("--"));
+  const subFlags = flags.slice(1);
+  const pos = subFlags.filter((f, i, a) => !f.startsWith("--") && !(a[i - 1] ?? "").startsWith("--"));
   if (flags[0] === "init") {
+    if (subFlags.some((f) => f.startsWith("--"))) die(EXIT.USAGE, USAGE);
     const dir = resolve(pos[0] ?? st.hubDir() ?? join(homedir(), "tracon-hub"));
     const made = hub.initHub(dir, git);
     st.setHubDir(dir);
     console.log(`Hub: ${dir}${made.length ? ` (made ${made.join(", ")})` : " (files already there, left alone)"}`);
   } else if (flags[0] === "register") {
+    for (let i = 0; i < subFlags.length; i++) {
+      const f = subFlags[i];
+      if (!f.startsWith("--")) continue;
+      if ((f !== "--name" && f !== "--cadence") || !subFlags[i + 1] || subFlags[i + 1].startsWith("--")) die(EXIT.USAGE, USAGE);
+      i++;
+    }
     const dir = st.hubDir();
     if (!dir) die(EXIT.NOT_FOUND, "No hub yet. Run: tracon hub init [folder]");
     try {
@@ -289,11 +297,10 @@ if (cmd === "hook") {
       die(code, `tracon: ${e.message}`);
     }
   } else {
-    const listFlags = flags.slice(1);
-    const asJson = listFlags.includes("--json");
-    if (listFlags.some((f) => f !== "--json")) die(EXIT.USAGE, USAGE, asJson);
+    const asJson = subFlags.includes("--json");
+    if (subFlags.some((f) => f !== "--json")) die(EXIT.USAGE, USAGE, asJson);
     const dir = st.hubDir();
-    if (!dir) die(EXIT.NOT_FOUND, "No hub yet. Run: tracon hub init [folder]", asJson);
+    if (!dir || !existsSync(dir)) die(EXIT.NOT_FOUND, dir ? `Hub folder not found: ${dir}` : "No hub yet. Run: tracon hub init [folder]", asJson);
     const { readHub } = await import("../../avalokita-engine/src/hub.ts");
     const { items, projects } = readHub(dir);
     const open = items.filter((x) => !x.done);

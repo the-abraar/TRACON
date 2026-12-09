@@ -1,13 +1,13 @@
 // `tracon setup [--dry-run]`: installs the Claude Code plugin across all profiles, installs TRACON's held-prompt
 // hooks, and (on macOS) installs/reloads the LaunchAgent.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeProfiles } from "../../avalokita-engine/src/scanners/claude.ts";
 import { State } from "../../avalokita-engine/src/state.ts";
-import { applyHooks, hookCommand } from "./hooks.js";
+import { applyHooks, backupProfileSettings, hookCommand } from "./hooks.js";
 import { installService, onPath } from "./service.js";
 
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -119,9 +119,7 @@ export async function setup({
       say(stdout, `  would run: CLAUDE_CONFIG_DIR=${p.dir} claude ${addArgs.join(" ")}`);
       say(stdout, `  would run: CLAUDE_CONFIG_DIR=${p.dir} claude ${installArgs.join(" ")}`);
     } else {
-      if (existsSync(settingsFile)) {
-        mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-        copyFileSync(settingsFile, backupFile);
+      if (backupProfileSettings(p.dir, backupFile)) {
         say(stdout, `  backed up settings.json to ${backupFile}`);
       }
       const childEnv = { ...env, CLAUDE_CONFIG_DIR: p.dir };

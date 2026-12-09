@@ -32,10 +32,10 @@ const OWNERS = [
   { owner: "packages/tracon-cli/src/hub.js", files: ["OWNER_WORKS.md", "AGENT_WORKS.md", "LOG.md", "projects.json", "inbox.jsonl", "hub-sync.lock"] },
   { owner: "packages/tracon-cli/src/hooks.js", files: ["settings.json"] },
   { owner: "packages/tracon-cli/src/accounts.js", files: [".zshrc"] },
-  { owner: "packages/tracon-cli/src/service.js", files: ["com.blackbird.tracon.plist", "com.blackbird.tracon.sync.plist"] },
+  { owner: "packages/tracon-cli/src/service.js", files: [".plist", "com.blackbird.tracon.plist", "com.blackbird.tracon.sync.plist"], idents: ["LABEL", "SYNC_LABEL"] },
 ];
 
-const WRITE_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|renameSync|rename|rmSync|rm|unlinkSync|unlink|ftruncate|truncateSync|chmodSync|chmod|chownSync|chown|createWriteStream|utimesSync|utimes|symlinkSync|symlink|openSync)\s*\(/;
+const WRITE_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|mkdirSync|mkdir|renameSync|rename|copyFileSync|copyFile|rmSync|rm|unlinkSync|unlink|ftruncate|truncateSync|chmodSync|chmod|chownSync|chown|createWriteStream|utimesSync|utimes|symlinkSync|symlink|openSync)\s*\(/;
 
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
@@ -60,13 +60,14 @@ for (const file of roots.flatMap((r) => walk(r))) {
     const patterns = [
       ...rule.files.map((f) => ({ name: f, re: new RegExp(`["'\`][^"'\`]*${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'\`]`) })),
       ...(rule.pathNames ?? []).map((pn) => ({ name: pn, re: new RegExp(`(?:join|resolve)\\([^)]*["'\`]${pn}["'\`]|["'\`][^"'\`]*\\/${pn}["'\`]`) })),
+      ...(rule.idents ?? []).map((id) => ({ name: id, re: new RegExp(`\\b${id}\\b`) })),
     ];
     for (const { name, re } of patterns) {
       lines.forEach((line, idx) => {
         if (!re.test(line)) return;
-        // Allow pure read-only lines (e.g., `read(join(stateDir, "hub-answers.jsonl"))` or `say(...)`) when no write call is on that line
-        const isPureRead = /\b(read|readFileSync|existsSync|statSync|say|console\.\w+)\s*\(/.test(line) && !WRITE_CALL.test(line);
-        if (!isPureRead) {
+        // Exempt only direct read calls without assignment or write primitives on the line
+        const isDirectRead = /\b(read|readFileSync)\s*\(/.test(line) && !/=/.test(line) && !WRITE_CALL.test(line);
+        if (!isDirectRead) {
           bad.push(`${file}:${idx + 1} has write calls and references owned file ${name} (owner: ${rule.owner})`);
         }
       });

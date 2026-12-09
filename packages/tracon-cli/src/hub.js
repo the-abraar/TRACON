@@ -256,6 +256,7 @@ const defaultSyncProbe = {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 2000,
+        env: { ...process.env, LC_ALL: "C" },
       });
     } catch {
       return undefined;
