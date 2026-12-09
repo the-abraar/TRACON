@@ -15,22 +15,36 @@
 |                                      TRACON ATC ARCHITECTURE                                       |
 +----------------------------------------------------------------------------------------------------+
                                                   │
-          ┌───────────────────────────────────────┴────────────────────────────────────────┐
-          ▼                                                                                ▼
-+───────────────────────────────────+                            +───────────────────────────────────+
-|     AVALOKITA ENGINE (DAEMON)     |                            |      TRACON FLIGHT DECK (UI)      |
-+───────────────────────────────────+                            +───────────────────────────────────+
-| 1. Airspace Scanner:              |                            | 1. Dual-View Mode Switcher:       |
-|    - Watches ~/.claude*           |                            |    - Vector Radar (War Room DAG)  |
-|    - Watches ~/.gemini/antigravity|                            |    - Ops Lounge (Pixel Office)    |
-|    - Detects active PIDs / TTYs   |                            | 2. Fleet Radar Header:            |
-| 2. File Tailer (fsevents):        |       WebSocket (:4040)    |    - Active flight badges         |
-|    - Streams JSONL transcripts    | ─────────────────────────> |    - Quota & Burn rate gauges     |
-| 3. Normalizer & Collision Engine: |                            | 3. Smart ATC Alerter:             |
-|    - Maps to FlightEvents         |                            |    - Holding pattern notifications|
-|    - Cross-agent file lock check  |                            |    - Audio transponder chime      |
-+───────────────────────────────────+                            +───────────────────────────────────+
+          ┌───────────────────────────────────────┼────────────────────────────────────────┐
+          ▼                                       ▼                                        ▼
++───────────────────────────────────+   +───────────────────────────────────+   +───────────────────────────────────+
+|     AVALOKITA ENGINE (DAEMON)     |   |      TRACON FLIGHT DECK (UI)      |   |       TRACON HUB & PLUGIN         |
++───────────────────────────────────+   +───────────────────────────────────+   +───────────────────────────────────+
+| 1. Airspace Scanner:              |   | 1. Radar & Hub View Switcher:     |   | 1. Plain-Markdown Hub Folder:     |
+|    - Watches ~/.claude*           |   |    - Vector Radar (DAG & cards)   |   |    - OWNER_WORKS.md / AGENT_WORKS |
+|    - Watches ~/.gemini/antigravity|   |    - HubView (Urgent, Decisions,  |   |    - LOG.md, projects.json,       |
+|    - Detects active PIDs / TTYs   |   |      Owner/Agent lanes, Projects) |   |      inbox.jsonl                  |
+| 2. File & Hub Tailer (fsevents):  |   |    - FleetBar badge & counts      |   | 2. Claude Code Plugin (plugin/):  |
+|    - Streams JSONL transcripts    |   | 2. Decision & Answer Flows:       |   |    - SessionStart nudge /         |
+|    - Watches hub dir read-only    |   |    - Held prompts (/api/answer)   |   |      SessionEnd capture hooks     |
+|    - hub.ts -> HubSnapshot        |   |    - Queued hub decisions         |   |    - .mcp.json (`tracon mcp`)     |
+| 3. Normalizer, Collision & State: |   |      (POST /api/hub/answer)       |   |    - /tracon:{setup,housekeeping, |
+|    - Maps to FlightPackets        |   | 3. Smart ATC Alerter:             |   |      sync,do} skills              |
+|    - Cross-agent file lock check  |   |    - Holding pattern notifications|   | 3. CLI Writers (tracon-cli/src/): |
+|    - state.ts writes ~/.config/   |   |    - Audio transponder chime      |   |    - hub.js, mcp.js, setup.js,    |
+|      tracon/{...,hub.json,        |   |                                   |   |      service.js, hooks.js         |
+|      hub-answers.jsonl}           |   |                                   |   |    - launchd engine & due sync    |
++───────────────────────────────────+   +───────────────────────────────────+   +───────────────────────────────────+
+                 │                                       ▲                                        │
+                 └────── WebSocket (:4040/:4041) ────────┴────────── read-only watch + ───────────┘
+                         & REST (/api/flights, /api/hub,             POST /api/hub/answer ->
+                         /api/hub/answer)                            hub-answers.jsonl -> hub_inbox
 ```
+
+- **Read/write separation for TRACON Hub:**
+  - **CLI, MCP, and plugin (`packages/tracon-cli/src/{hub,mcp,setup,service}.js`, `plugin/`):** perform all hub mutations (`OWNER_WORKS.md`, `AGENT_WORKS.md`, `LOG.md`, `projects.json`, `inbox.jsonl`), expose the stdio MCP tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`), run headless `claude -p "/tracon:sync <project>"` guarded by `<state>/hub-sync.lock`, configure profiles via `tracon setup` (with pre-change `settings.json` backups), and manage macOS LaunchAgents (`com.blackbird.tracon`, `com.blackbird.tracon.sync`).
+  - **Engine (`packages/avalokita-engine/src/{hub,state,server}.ts`):** `hub.ts` and `watchHubDir` read the hub folder strictly read-only to produce `HubSnapshot` (`GET /api/hub` and `Snapshot.hub`). Only `state.ts` writes, limited to `~/.config/tracon/` (`hub.json` and appending queued owner answers from `POST /api/hub/answer` into `hub-answers.jsonl`).
+  - **Flight Deck & Partner App (`packages/tracon-ui/src/`):** `FleetBar.tsx` switches between `RADAR` and `HUB` (with an attention badge from `hubLanes.ts`), while `components/hub/HubView.tsx` renders registered projects, dynamic `Urgent` items, merged live + queued `Decisions`, and the remaining owner/agent lanes.
 
 ---
 
@@ -156,34 +170,76 @@ gantt
 
 ## 6. Directory Scaffolding Plan
 
+Actual workspace layout (including shipped Phase 1–4 engine, UI, CLI, and TRACON Hub plugin):
+
 ```
 TRACON/
-├── README.md                      # Official Tracon Documentation
+├── .claude-plugin/
+│   └── marketplace.json           # Claude Code marketplace manifest (`tracon`)
+├── README.md                      # Official TRACON documentation
+├── PLAN.md                        # Master engineering spec & architecture
+├── AGENTS.md                      # Repo working rules & invariants
 ├── findings.md                    # Research benchmark & synthesis
 ├── package.json                   # Root workspace manifest
+├── plugin/                        # Claude Code plugin (`tracon@tracon`)
+│   ├── .claude-plugin/plugin.json # Plugin metadata & userConfig (`tracon_bin`, `tracon_entry`, `tracon_state`)
+│   ├── .mcp.json                  # Stdio MCP registration (`tracon mcp`)
+│   ├── README.md
+│   ├── hooks/hooks.json           # SessionStart (`hub nudge`) & SessionEnd (`hub capture`)
+│   ├── scripts/tracon-run         # Fail-open wrapper resolving tracon binary/state
+│   └── skills/                    # `/tracon:{setup,housekeeping,sync,do}` SKILL.md workflows
+│       ├── setup/SKILL.md
+│       ├── housekeeping/SKILL.md
+│       ├── sync/SKILL.md
+│       └── do/SKILL.md
 ├── packages/
-│   ├── avalokita-engine/          # Core Telemetry Ingestion Daemon
+│   ├── avalokita-engine/          # Core Telemetry Ingestion Daemon (read-only except state.ts)
 │   │   ├── src/
-│   │   │   ├── scanners/          # Multi-Claude & Agy path discoverers
-│   │   │   ├── tailers/           # fsevents file-watchers
+│   │   │   ├── scanners/          # Multi-Claude (`claude.ts`) & Agy (`agy.ts`) discoverers
+│   │   │   ├── tailers/tailer.ts  # Incremental byte tailer + FSEvents dir/hub watchers
 │   │   │   ├── parsers/           # Claude & Antigravity JSONL parsers
-│   │   │   ├── normalizer.ts      # Unified FlightPacket creator
+│   │   │   ├── airspace.ts        # Scan + tail + normalize + trace/handover orchestration
+│   │   │   ├── away.ts            # Auto-away HID idle checks
 │   │   │   ├── collision.ts       # File conflict detector (TCAS)
-│   │   │   └── server.ts          # WebSocket server (:4040)
+│   │   │   ├── decisions.ts       # Held-prompt broker
+│   │   │   ├── hub.ts             # Read-only hub parser, snapshot builder & answer filter
+│   │   │   ├── normalizer.ts      # Unified FlightPacket creator
+│   │   │   ├── prices.ts          # Token API pricing table
+│   │   │   ├── push.ts            # Web Push VAPID sender
+│   │   │   ├── quota.ts           # TRACON_QUOTA usage-mirror reader
+│   │   │   ├── server.ts          # Local (:4040), remote (:4041), and Unix socket server
+│   │   │   ├── state.ts           # Sole engine writer (~/.config/tracon/*)
+│   │   │   └── types.ts           # Shared FlightPacket, Snapshot, Decision & Hub types
 │   │   └── package.json
-│   ├── tracon-ui/                 # Frontend Web Deck
+│   ├── tracon-ui/                 # Frontend Web Deck & Partner App PWA
 │   │   ├── src/
 │   │   │   ├── components/
-│   │   │   │   ├── radar/         # Vector Radar & DAG views
-│   │   │   │   ├── lounge/        # PixiJS Pixel Office
-│   │   │   │   ├── fleet/         # Flight cards & Quota meters
-│   │   │   │   └── alerts/        # Holding pattern notifications
+│   │   │   │   ├── alerts/        # Holding pattern notifications & chime
+│   │   │   │   ├── decisions/     # Live held-prompt decision cards
+│   │   │   │   ├── fleet/         # FlightCard, FleetBar (RADAR/HUB), AccountsRail, SettingsPanel
+│   │   │   │   ├── hub/           # HubView.tsx & hubLanes.ts (Urgent, Decisions, lanes, projects)
+│   │   │   │   └── radar/         # Vector Radar DAG views
+│   │   │   ├── lib/               # Remote auth, push, accounts, settings & theme helpers
 │   │   │   ├── App.tsx
 │   │   │   └── main.tsx
 │   │   └── package.json
-│   └── tracon-cli/                # Global CLI runner (`tracon start`)
-│       ├── bin/tracon.js
+│   └── tracon-cli/                # Global CLI runner (`tracon`)
+│       ├── bin/tracon.js          # Subcommand dispatcher
+│       ├── src/
+│       │   ├── accounts.js        # ~/.claude-*/~/.agy-* & ~/.zshrc alias writer
+│       │   ├── doctor.js          # Read-only health checks (services, hooks, plugin, hub, tailscale)
+│       │   ├── hooks.js           # Held-prompt hook installer + Unix socket client
+│       │   ├── hub.js             # Hub init, register, list, capture, nudge & syncDue
+│       │   ├── mcp.js             # Stdio JSON-RPC MCP server (`tracon mcp`)
+│       │   ├── open.js            # Cross-platform browser launcher
+│       │   ├── service.js         # macOS launchd plists (engine + periodic hub sync)
+│       │   ├── setup.js           # One-step profile plugin, hook & LaunchAgent setup
+│       │   ├── tui.js             # Terminal Flight Deck
+│       │   ├── view.js            # `tracon status` table formatter
+│       │   └── weekly.js          # Weekly multi-profile git/session report
 │       └── package.json
+├── scripts/                       # `check.sh`, `build-binary.sh`, `demo-home.mjs`
+└── mac/                           # Native macOS menu bar app & WidgetKit extension
 ```
 
 ---
@@ -244,11 +300,12 @@ A cross-platform partner app that lists held decisions and answers them from any
 | Away mode | Questions and plans are held only while away (`auto` = 3 min HID idle via `ioreg`, or pinned on/off). Becoming present releases them with an empty reply, so the terminal asks | They block the terminal while held; you must never be stuck at the desk |
 | Permission holds | Always held (they race the terminal dialog). Released when the transcript shows the matching call (name + input) waiting and then no longer waiting; swept right after holding and on every poll | Claude does not cancel the hook when you answer at the terminal; the transcript is the only signal |
 | Hold limit | Engine replies empty at 3500 s | Ahead of the 3600 s hook timeout, so the terminal always gets the prompt back |
-| Listeners | `:4040` local (UI, API; POSTs with a foreign Origin refused, and POSTs without the local secret since 2026-10-19). `:4041` remote (UI, API, socket behind the device token), published by `tailscale serve`. `<state>/engine.sock` (dir 0700): `/hook/*` and `POST /api/away` (for `tracon away`, so the CLI never sends the secret over TCP); hooks never on a TCP port. A port already taken ends the engine with `port <p> is in use by another process` and exit 1; a live engine on the socket blocks a second one | A tailnet device must never be able to forge a hook reply; CSRF from websites on the Mac; a program squatting the port must not receive prompts |
+| Listeners | `:4040` local (UI, API including `GET /api/hub` and `POST /api/hub/answer`; POSTs with a foreign Origin refused, and POSTs without the local secret since 2026-10-19). `:4041` remote (UI, API including `GET /api/hub` and `POST /api/hub/answer`, socket behind the device token), published by `tailscale serve`. Hub JSON responses set `cache-control: no-store`. `<state>/engine.sock` (dir 0700): `/hook/*` and `POST /api/away` (for `tracon away`, so the CLI never sends the secret over TCP); hooks never on a TCP port. A port already taken ends the engine with `port <p> is in use by another process` and exit 1; a live engine on the socket blocks a second one | A tailnet device must never be able to forge a hook reply; CSRF from websites on the Mac; a program squatting the port must not receive prompts; paired devices can read the hub and queue decision answers safely |
 | Token | 32 random bytes in `~/.config/tracon/token`, compared in constant time; `tracon pair --rotate` replaces it and drops every push subscription | One user, many devices; rotate = sign out everywhere |
 | Local secret (2026-10-19) | 32 random bytes in `~/.config/tracon/secret` (0600), made on the engine's first start; every POST to `/hook/*` and local `/api/*` needs it in `x-tracon-secret`, compared in constant time. `tracon hook` and the CLI read the file, the deck gets it in a `<meta>` of the page served on the local port only. Rotated by `tracon secret rotate` and every `tracon hooks install` (2026-11; until then the hooks carried it in `settings.json`) | Any program on the Mac could otherwise approve a prompt or forge one with a blind POST; a program running as the user can still read the file |
-| Engine writes | `state.ts` only, only `~/.config/tracon/{token,secret,vapid.json,subscriptions.json,accounts.json}` and the socket `engine.sock` (made by the listener, a stale one removed by `State.freeSocket`); `check.sh`'s read-only guard exempts just that file | Still never writes `~/.claude*` or `~/.gemini`; settings changes live in the CLI (`hooks.js`) with backups |
+| Engine writes | `state.ts` only, only `~/.config/tracon/{token,secret,vapid.json,subscriptions.json,accounts.json,hub.json,hub-answers.jsonl}` and the socket `engine.sock` (made by the listener, a stale one removed by `State.freeSocket`); `check.sh`'s read-only guard exempts just that file | Still never writes `~/.claude*`, `~/.gemini`, or the hub folder (`hub.ts` is read-only); profile settings (`hooks.js`, `setup.js`) and `~/.zshrc` aliases (`accounts.js`) write with backups, and hub files (`hub.js`) write atomically via `.tmp` + rename |
 | Push | `web-push` (VAPID + aes128gcm); new holds pushed only while away; 404/410 subscriptions dropped. Body: callsign plus one short line (first line of a question or plan, or the tool name for a permission) | Payload encrypted end to end through Apple/Google push |
 | Client | Flight Deck + manifest + push-only service worker (no offline cache); pairing via `#pair=<token>` saved to localStorage | One codebase for iOS, Android, web, Linux, Windows, macOS |
-| Wire format | Snapshot is now `{flights, decisions, away}`; a flight with a held decision is `holding` for certain | Answered-elsewhere and released decisions vanish from every device on the next message |
+| Wire format | Snapshot is now `{flights, accounts, decisions, away, hub}` (also `GET /api/hub` for `hub` alone); a flight with a held decision is `holding` for certain | Answered-elsewhere, released decisions, and updated hub items/queued answers sync across every device on the next message |
+| TRACON Hub (`hub` / plugin) | Engine stays strictly read-only on the hub folder (`hub.ts` + `watchHubDir`); `POST /api/hub/answer` validates open `Decisions` items and appends `{id, answer, time, device}` to `~/.config/tracon/hub-answers.jsonl` (409 on duplicate). All hub writes (`OWNER_WORKS.md`, `AGENT_WORKS.md`, `LOG.md`, `projects.json`, `inbox.jsonl`), `<state>/hub-sync.lock`, LaunchAgents (`com.blackbird.tracon`, `com.blackbird.tracon.sync`), and `settings.json` edits (with `<state>/backups` pre-change backups) live in `tracon-cli` (`hub.js`, `mcp.js`, `setup.js`, `service.js`, `hooks.js`) and `plugin/` | Keeps the engine's read-only boundary (`check.sh`) intact, avoids concurrent markdown writes between the daemon and `/tracon:sync`, and keeps `tracon setup` reversible via backups |
 | Not built | Answering agy prompts (view only), "always allow" rules, sending a new prompt to an idle session, store-packaged apps | agy approval format unverified; no hook can inject a prompt |
