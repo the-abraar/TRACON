@@ -1,0 +1,92 @@
+#!/bin/sh
+set -u
+
+# Pass plugin-configured state directory when TRACON_STATE is not already set in the environment.
+if [ -n "${CLAUDE_PLUGIN_OPTION_TRACON_STATE:-}" ] && [ -z "${TRACON_STATE:-}" ]; then
+  export TRACON_STATE="$CLAUDE_PLUGIN_OPTION_TRACON_STATE"
+fi
+
+FALLBACK_DIRS="${TRACON_RUN_FALLBACK_DIRS-/opt/homebrew/bin:/usr/local/bin${HOME:+:$HOME/.local/bin}}"
+export_fallback_path() {
+  if [ -n "$FALLBACK_DIRS" ]; then
+    export PATH="${PATH:+$PATH:}$FALLBACK_DIRS"
+  fi
+}
+
+fail_open=0
+if [ "${1:-}" = "hub" ] && { [ "${2:-}" = "capture" ] || [ "${2:-}" = "nudge" ]; }; then
+  fail_open=1
+fi
+
+run_tracon() {
+  if [ "$fail_open" = 1 ]; then
+    "$@" 2>/dev/null || true
+    exit 0
+  fi
+  exec "$@"
+}
+
+is_js_runtime() {
+  case "${1##*/}" in
+    node|node[0-9]*|nodejs|bun|deno) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 1. Explicit binary / entrypoint configured during `tracon setup` (no PATH reliance).
+if [ -n "${CLAUDE_PLUGIN_OPTION_TRACON_BIN:-}" ] && [ -x "$CLAUDE_PLUGIN_OPTION_TRACON_BIN" ] && [ ! -d "$CLAUDE_PLUGIN_OPTION_TRACON_BIN" ]; then
+  if is_js_runtime "$CLAUDE_PLUGIN_OPTION_TRACON_BIN"; then
+    if [ -n "${CLAUDE_PLUGIN_OPTION_TRACON_ENTRY:-}" ] && [ -f "$CLAUDE_PLUGIN_OPTION_TRACON_ENTRY" ]; then
+      export_fallback_path
+      run_tracon "$CLAUDE_PLUGIN_OPTION_TRACON_BIN" "$CLAUDE_PLUGIN_OPTION_TRACON_ENTRY" "$@"
+    fi
+  else
+    export_fallback_path
+    run_tracon "$CLAUDE_PLUGIN_OPTION_TRACON_BIN" "$@"
+  fi
+fi
+
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd || true)}"
+
+find_bin() {
+  name="$1"
+  if found=$(command -v "$name" 2>/dev/null) && [ -x "$found" ] && [ ! -d "$found" ]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  old_ifs=$IFS
+  IFS=:
+  for d in $FALLBACK_DIRS; do
+    if [ -n "$d" ] && [ -x "$d/$name" ] && [ ! -d "$d/$name" ]; then
+      IFS=$old_ifs
+      printf '%s\n' "$d/$name"
+      return 0
+    fi
+  done
+  IFS=$old_ifs
+  return 1
+}
+
+# 2. In-place local repo load (e.g. `claude --plugin-dir ./plugin` without `tracon setup`).
+LOCAL_ENTRY="${PLUGIN_ROOT}/../packages/tracon-cli/bin/tracon.js"
+if [ -n "$PLUGIN_ROOT" ] && [ -f "$LOCAL_ENTRY" ]; then
+  if NODE_BIN=$(find_bin node); then
+    export_fallback_path
+    run_tracon "$NODE_BIN" "$LOCAL_ENTRY" "$@"
+  fi
+fi
+
+# 3. Installed `tracon` binary/script on PATH or standard install locations.
+if TRACON_BIN=$(find_bin tracon); then
+  # Ensure `#!/usr/bin/env node` inside a global `tracon` symlink resolves when PATH is stripped.
+  export_fallback_path
+  run_tracon "$TRACON_BIN" "$@"
+fi
+
+# 4. Nothing runnable found: hooks fail open quietly; MCP reports an error.
+if [ "$fail_open" = 1 ]; then
+  exit 0
+fi
+
+printf '%s\n' "tracon-run: tracon binary not found; run 'tracon setup' or configure tracon_bin" >&2
+exit 1

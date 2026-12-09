@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "tracon": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/tracon-run",
+      "args": ["mcp"],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_TRACON_BIN": "${user_config.tracon_bin}",
+        "CLAUDE_PLUGIN_OPTION_TRACON_ENTRY": "${user_config.tracon_entry}",
+        "CLAUDE_PLUGIN_OPTION_TRACON_STATE": "${user_config.tracon_state}"
+      }
+    }
+  }
+}

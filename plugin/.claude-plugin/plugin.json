@@ -1,0 +1,29 @@
+{
+  "name": "tracon",
+  "version": "0.2.0",
+  "description": "Shared owner/agent work hub, SessionStart/SessionEnd capture hooks, MCP hub tools, and workflow skills for TRACON.",
+  "author": {
+    "name": "the-abraar"
+  },
+  "license": "Apache-2.0",
+  "userConfig": {
+    "tracon_bin": {
+      "type": "string",
+      "title": "tracon executable path",
+      "description": "Absolute path to the tracon or node binary, set automatically by tracon setup.",
+      "default": ""
+    },
+    "tracon_entry": {
+      "type": "string",
+      "title": "tracon CLI entrypoint",
+      "description": "Path to tracon.js when running via node; empty when using the compiled binary.",
+      "default": ""
+    },
+    "tracon_state": {
+      "type": "string",
+      "title": "TRACON state directory",
+      "description": "Optional override for TRACON_STATE; defaults to ~/.config/tracon when empty.",
+      "default": ""
+    }
+  }
+}

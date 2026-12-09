@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list | mcp
+// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list | mcp
 // (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list | mcp";
+const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -93,6 +93,14 @@ if (cmd === "hook") {
     /* no state dir or secret yet: no engine has run */
   }
   process.stdout.write(out);
+} else if (cmd === "setup") {
+  const { setup } = await import("../src/setup.js");
+  try {
+    await setup({ home: homedir(), env: process.env, dryRun: flags.includes("--dry-run"), program: await self() });
+  } catch (e) {
+    if (!e?.reported) console.error(`tracon setup: ${e.message}`);
+    process.exit(1);
+  }
 } else if (cmd === "start") {
   const { url, remoteUrl } = await host();
   console.log(`Avalokita Engine watching the airspace. Flight Deck: ${url}  (ws: ${url.replace("http", "ws")}/ws)`);
@@ -171,45 +179,29 @@ if (cmd === "hook") {
   console.log("New local secret: the old one no longer works. Reload open Flight Deck pages; the hooks and the CLI read the new one themselves.");
 } else if (cmd === "service" && ["install", "uninstall", "status"].includes(flags[0])) {
   if (process.platform !== "darwin") (console.error("tracon service is macOS only (launchd)."), process.exit(1));
-  const { LABEL, logPath, plist, plistPath, serviceState, traconEnv } = await import("../src/service.js");
+  const { installService, LABEL, logPath, plistPath, runLaunchctl, serviceState } = await import("../src/service.js");
   const dry = flags.includes("--dry-run"); // prints what it would do; touches neither the file nor launchd
   const file = plistPath(homedir());
   const domain = `gui/${process.getuid()}`;
-  const launchctl = (...args) => {
-    if (dry && args[0] !== "print") return void console.log(`would run: launchctl ${args.join(" ")}`);
-    try {
-      return execFileSync("launchctl", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    } catch {
-      return undefined;
-    }
-  };
+  const launchctl = (...args) => (dry && args[0] !== "print" ? void console.log(`would run: launchctl ${args.join(" ")}`) : runLaunchctl(args));
   if (flags[0] === "status") {
     const state = serviceState(launchctl("print", `${domain}/${LABEL}`));
     console.log(state ? `${LABEL}: ${state} (${file}; log ${logPath(homedir())})` : `${LABEL}: not loaded. Install with: tracon service install`);
-  } else {
+  } else if (flags[0] === "uninstall") {
     launchctl("bootout", `${domain}/${LABEL}`); // stop the old one; fails harmlessly if none is loaded
-    if (flags[0] === "uninstall") {
-      if (dry) console.log(`would remove: ${file}`);
-      else (rmSync(file, { force: true }), console.log(`Removed ${file}. The engine no longer starts at login.`));
-    } else {
-      // the compiled binary is its own program; from source, node runs this file
-      const program = [...(await self()), "start", "--no-open"];
-      const body = plist(program, logPath(homedir()), traconEnv(process.env));
-      if (dry) console.log(`would write ${file}:\n${body}`);
-      else {
-        mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, body);
-      }
-      let ok = launchctl("bootstrap", domain, file);
-      // a bootout finishes asynchronously, so the first bootstrap can fail with "Input/output error"
-      for (let i = 0; !dry && ok === undefined && i < 5; i++) await new Promise((r) => setTimeout(r, 1000)), (ok = launchctl("bootstrap", domain, file));
-      if (!dry && ok === undefined) (console.error(`launchctl bootstrap failed. Try: launchctl bootstrap ${domain} ${file}`), process.exit(1));
-      if (!dry) console.log(`Installed ${file}: the engine starts at login and restarts if it dies. Log: ${logPath(homedir())}. Check: tracon service status`);
+    if (dry) console.log(`would remove: ${file}`);
+    else (rmSync(file, { force: true }), console.log(`Removed ${file}. The engine no longer starts at login.`));
+  } else {
+    try {
+      await installService({ home: homedir(), uid: process.getuid(), env: process.env, program: [...(await self()), "start", "--no-open"], dryRun: dry });
+    } catch (e) {
+      console.error(e.message);
+      process.exit(1);
     }
   }
 } else if (cmd === "mcp") {
   const st = await state();
-  const dir = () => st.hubDir() ?? (() => { throw new Error("No hub yet. Run /tracon-setup in Claude Code, or: tracon hub init"); })();
+  const dir = () => st.hubDir() ?? (() => { throw new Error("No hub yet. Run /tracon:setup in Claude Code, or: tracon hub init"); })();
   await (await import("../src/mcp.js")).serve(process.stdin, process.stdout, { dir, git, stateDir: st.dir });
 } else if (cmd === "hub" && ["capture", "nudge"].includes(flags[0])) {
   // Run by the plugin's SessionEnd / SessionStart hooks: whatever goes wrong, exit 0 and leave the session alone.
