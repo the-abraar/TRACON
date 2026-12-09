@@ -57,7 +57,8 @@ const ignoredHubFile = (name: string | null) =>
 /** Watches a hub folder for list/project/inbox changes while ignoring git internals and atomic-save temp files. */
 export function watchHubDir(dir: string, onChange: () => void): FSWatcher | undefined {
   try {
-    return watch(dir, { recursive: false, persistent: false }, (_event, filename) => {
+    // recursive: true selects FSEvents on macOS, catching both in-place edits and atomic replacements (non-recursive kqueue misses in-place edits)
+    return watch(dir, { recursive: true, persistent: false }, (_event, filename) => {
       if (!ignoredHubFile(filename)) onChange();
     }).on("error", () => {});
   } catch {
