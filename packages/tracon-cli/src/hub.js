@@ -243,14 +243,52 @@ export function isDue(hubDir, project, git = defaultGit, stateDir, now = new Dat
   return box.events.length > 0 || box.commits.length > 0 || box.answers.length > 0;
 }
 
-const defaultIsAlive = (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
+const SYNC_COMMANDS = new Set(["node", "tracon"]);
+const SYNC_PID_TOLERANCE_MS = 5000;
+
+const defaultSyncProbe = {
+  kill0: (pid) => {
     process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e?.code === "EPERM";
+  },
+  ps: (pid) => {
+    try {
+      return execFileSync("ps", ["-p", String(pid), "-o", "lstart=,comm="], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 2000,
+      });
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+function parseSyncPsOutput(raw) {
+  if (!raw) return undefined;
+  const line = raw.trim().split("\n")[0];
+  const m = /^\s*(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+?)\s*$/.exec(line ?? "");
+  if (!m) return undefined;
+  return { lstart: m[1].replace(/\s+/g, " "), comm: basename(m[2].trim()) };
+}
+
+/** Verifies that `pid` is still a live `node`/`tracon` process not started >5 s after `startedAt`. */
+export const defaultIsAlive = (pid, startedAt, probe = defaultSyncProbe) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const kill0 = probe?.kill0 ?? defaultSyncProbe.kill0;
+  const ps = probe?.ps ?? defaultSyncProbe.ps;
+  try {
+    kill0(pid);
+  } catch {
+    return false;
   }
+  const info = parseSyncPsOutput(ps(pid));
+  if (!info || !SYNC_COMMANDS.has(info.comm)) return false;
+  if (startedAt !== undefined && startedAt !== null) {
+    const startedMs = typeof startedAt === "number" ? startedAt : Date.parse(String(startedAt));
+    const procMs = Date.parse(info.lstart);
+    if (Number.isFinite(startedMs) && (!Number.isFinite(procMs) || procMs - startedMs > SYNC_PID_TOLERANCE_MS)) return false;
+  }
+  return true;
 };
 
 /**
@@ -288,7 +326,7 @@ export function acquireSyncLock(lockPath, { now = new Date(), isAlive = defaultI
     try {
       const data = JSON.parse(raw);
       if (Number.isInteger(data?.pid) && data.pid > 0) {
-        if (!isAlive(data.pid)) return true;
+        if (!isAlive(data.pid, data.startedAt)) return true;
         const startedMs = Date.parse(data.startedAt);
         return Number.isFinite(startedMs) && nowMs - startedMs >= maxAgeMs;
       }

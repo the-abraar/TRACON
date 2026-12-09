@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { LiveInfo } from "../normalizer.ts";
@@ -64,27 +65,95 @@ export function subagentRole(transcriptPath: string): string {
   }
 }
 
-const alive = (pid: number): boolean => {
-  try {
+export interface ProcessMeta {
+  startedAt?: unknown;
+  procStart?: unknown;
+}
+
+export interface ProcessProbe {
+  kill0?: (pid: number) => void;
+  ps?: (pid: number) => string | undefined;
+}
+
+const CLAUDE_STARTED_TOLERANCE_MS = 120_000;
+const CLAUDE_COMMANDS = new Set(["claude", "node"]);
+
+const defaultProbe: Required<ProcessProbe> = {
+  kill0: (pid) => {
     process.kill(pid, 0);
-    return true;
-  } catch (e: any) {
-    return e.code === "EPERM";
-  }
+  },
+  ps: (pid) => {
+    try {
+      return execFileSync("ps", ["-p", String(pid), "-o", "lstart=,comm="], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 2000,
+      });
+    } catch {
+      return undefined;
+    }
+  },
 };
 
+function parsePsOutput(raw: string | undefined): { lstart: string; comm: string } | undefined {
+  if (!raw) return undefined;
+  const line = raw.trim().split("\n")[0];
+  const m = /^\s*(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+?)\s*$/.exec(line ?? "");
+  if (!m) return undefined;
+  return { lstart: m[1]!.replace(/\s+/g, " "), comm: basename(m[2]!.trim()) };
+}
+
+function parseTimestamp(v: unknown): number {
+  if (typeof v === "number") return v;
+  if (typeof v === "string") {
+    const s = v.trim();
+    if (!s) return NaN;
+    return /^\d+$/.test(s) ? Number(s) : Date.parse(s);
+  }
+  return NaN;
+}
+
 /**
- * Claude Code keeps <profile>/sessions/<pid>.json for running sessions. Only pid, sessionId and status are read;
- * the sibling *.key files and socket paths are never touched.
+ * Verifies that `pid` is still a live Claude/Node process matching optional `procStart` / `startedAt` metadata.
+ * `EPERM` is not treated as alive, and reused PIDs whose start time does not match are rejected.
  */
-export function claudeLiveSessions(profileDir: string): Map<string, LiveInfo> {
+export function isClaudeProcessAlive(pid: number, meta?: ProcessMeta, probe?: ProcessProbe): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const kill0 = probe?.kill0 ?? defaultProbe.kill0;
+  const ps = probe?.ps ?? defaultProbe.ps;
+  try {
+    kill0(pid);
+  } catch {
+    return false;
+  }
+  const info = parsePsOutput(ps(pid));
+  if (!info || !CLAUDE_COMMANDS.has(info.comm)) return false;
+
+  const procStart = typeof meta?.procStart === "string" ? meta.procStart.trim().replace(/\s+/g, " ") : "";
+  if (procStart) return info.lstart === procStart;
+
+  const startedMs = parseTimestamp(meta?.startedAt);
+  if (Number.isFinite(startedMs)) {
+    const procMs = Date.parse(info.lstart);
+    return Number.isFinite(procMs) && Math.abs(procMs - startedMs) <= CLAUDE_STARTED_TOLERANCE_MS;
+  }
+  return true;
+}
+
+/**
+ * Claude Code keeps <profile>/sessions/<pid>.json for running sessions. Only pid, sessionId, status and optional
+ * start metadata are read; the sibling *.key files and socket paths are never touched.
+ */
+export function claudeLiveSessions(profileDir: string, probe?: ProcessProbe): Map<string, LiveInfo> {
   const live = new Map<string, LiveInfo>();
   const dir = join(profileDir, "sessions");
   for (const f of ls(dir)) {
     if (!/^\d+\.json$/.test(f)) continue;
     try {
-      const { pid, sessionId, status } = JSON.parse(readFileSync(join(dir, f), "utf8"));
-      if (typeof sessionId === "string" && typeof pid === "number") live.set(sessionId, { pid, alive: alive(pid), status: String(status ?? "") });
+      const { pid, sessionId, status, startedAt, procStart } = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      if (typeof sessionId === "string" && typeof pid === "number") {
+        live.set(sessionId, { pid, alive: isClaudeProcessAlive(pid, { startedAt, procStart }, probe), status: String(status ?? "") });
+      }
     } catch {
       /* half-written; next tick */
     }
