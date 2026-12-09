@@ -3,9 +3,11 @@ import type { Snapshot } from "../../avalokita-engine/src/types.ts";
 import { useHoldingAlerts } from "./components/alerts/useHoldingAlerts.ts";
 import { DecisionInbox } from "./components/decisions/DecisionInbox.tsx";
 import { AccountsRail } from "./components/fleet/AccountsRail.tsx";
-import { FleetBar } from "./components/fleet/FleetBar.tsx";
+import { FleetBar, type DeckView } from "./components/fleet/FleetBar.tsx";
 import { SettingsPanel } from "./components/fleet/SettingsPanel.tsx";
 import { FlightCard } from "./components/fleet/FlightCard.tsx";
+import { HubView } from "./components/hub/HubView.tsx";
+import { hubAttentionCount } from "./components/hub/hubLanes.ts";
 import { FlightDag } from "./components/radar/FlightDag.tsx";
 import { api, isLocal, savePairToken, token, wsProtocols, wsUrl } from "./lib/remote.ts";
 import { useSettings } from "./lib/settings.ts";
@@ -41,7 +43,13 @@ function PairForm() {
 
 /** Live airspace from the engine; each socket message is the full snapshot: flights, held decisions, away state. */
 function useAirspace() {
-  const [snap, setSnap] = useState<Snapshot>({ flights: [], accounts: [], decisions: [], away: { mode: "auto", away: false } });
+  const [snap, setSnap] = useState<Snapshot>({
+    flights: [],
+    accounts: [],
+    decisions: [],
+    away: { mode: "auto", away: false },
+    hub: { items: [], projects: [], pending: {}, answers: [] },
+  });
   const [online, setOnline] = useState(false);
   useEffect(() => {
     let ws: WebSocket | undefined;
@@ -85,13 +93,15 @@ function useFocusedDecision() {
 }
 
 export default function App() {
-  const { flights, accounts, decisions, away, online } = useAirspace();
+  const { flights, accounts, decisions, away, hub, online } = useAirspace();
   const focus = useFocusedDecision();
   const alerts = useHoldingAlerts(flights);
   const theme = useTheme();
   const { settings, update } = useSettings();
+  const [view, setView] = useState<DeckView>("radar");
   const [traced, setTraced] = useState<string>();
   const tracedFlight = flights.find((f) => f.flightCallsign === traced);
+  const hubBadge = hubAttentionCount(hub);
   const [, setNow] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000); // keeps "Ns ago" fresh
@@ -105,31 +115,43 @@ export default function App() {
         settings={<SettingsPanel alerts={alerts} theme={theme} away={away} settings={settings} update={update} />}
       />
       <div className="min-w-0 flex-1">
-        <FleetBar flights={flights} online={online} />
+        <FleetBar flights={flights} online={online} view={view} onView={setView} hubBadge={hubBadge} />
         <main className="mx-auto max-w-7xl p-4">
-          <DecisionInbox decisions={decisions} focus={focus} />
-          {tracedFlight && <FlightDag key={tracedFlight.flightCallsign} flight={tracedFlight} theme={theme.theme} onClose={() => setTraced(undefined)} />}
-          {flights.length === 0 ? (
-            <div className="mt-24 text-center font-mono text-sm text-slate-500">
-              {online
-                ? "Airspace clear: no agent session active in the last 30 minutes."
-                : !isLocal() && !token()
-                  ? <PairForm />
-                  : "Connecting to the Avalokita Engine..."}
-            </div>
+          {view === "hub" ? (
+            !online && !isLocal() && !token() ? (
+              <div className="mt-24 text-center font-mono text-sm text-slate-500">
+                <PairForm />
+              </div>
+            ) : (
+              <HubView hub={hub} decisions={decisions} focus={focus} />
+            )
           ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {flights.map((f) => (
-                <FlightCard
-                  key={f.flightCallsign}
-                  f={f}
-                  handoverPct={settings.handover ? settings.handoverPct : undefined}
-                  maxBurn={Math.max(...flights.map((x) => x.fuelMetrics.burnRatePerMin))}
-                  selected={f.flightCallsign === traced}
-                  onTrace={() => setTraced(f.flightCallsign === traced ? undefined : f.flightCallsign)}
-                />
-              ))}
-            </div>
+            <>
+              <DecisionInbox decisions={decisions} focus={focus} />
+              {tracedFlight && <FlightDag key={tracedFlight.flightCallsign} flight={tracedFlight} theme={theme.theme} onClose={() => setTraced(undefined)} />}
+              {flights.length === 0 ? (
+                <div className="mt-24 text-center font-mono text-sm text-slate-500">
+                  {online
+                    ? "Airspace clear: no agent session active in the last 30 minutes."
+                    : !isLocal() && !token()
+                      ? <PairForm />
+                      : "Connecting to the Avalokita Engine..."}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {flights.map((f) => (
+                    <FlightCard
+                      key={f.flightCallsign}
+                      f={f}
+                      handoverPct={settings.handover ? settings.handoverPct : undefined}
+                      maxBurn={Math.max(...flights.map((x) => x.fuelMetrics.burnRatePerMin))}
+                      selected={f.flightCallsign === traced}
+                      onTrace={() => setTraced(f.flightCallsign === traced ? undefined : f.flightCallsign)}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </main>
       </div>

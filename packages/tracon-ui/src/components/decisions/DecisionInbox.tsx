@@ -31,7 +31,7 @@ export function DecisionInbox({ decisions, focus }: { decisions: Decision[]; foc
   );
 }
 
-function DecisionCard({ d, focused }: { d: Decision; focused: boolean }) {
+export function DecisionCard({ d, focused, sourceBadge }: { d: Decision; focused: boolean; sourceBadge?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const ref = useRef<HTMLElement>(null);
@@ -54,10 +54,15 @@ function DecisionCard({ d, focused }: { d: Decision; focused: boolean }) {
     <article ref={ref} className={`rounded-lg border bg-slate-900/80 p-4 ${focused ? "border-amber-300 ring-2 ring-amber-400/60" : "border-amber-500/70"}`}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Icon className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
             <span className="font-mono text-base font-bold text-slate-100">{d.callsign}</span>
             <span className="rounded bg-amber-500 px-1.5 font-mono text-[10px] font-semibold text-black">{label}</span>
+            {sourceBadge && (
+              <span className="rounded border border-amber-500/60 bg-amber-950/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+                {sourceBadge}
+              </span>
+            )}
           </div>
           <div className="mt-0.5 truncate font-mono text-xs text-slate-500" title={d.cwd}>
             {d.cwd.split("/").slice(-2).join("/") || "unknown cwd"} · waiting {since(d.createdAt)}

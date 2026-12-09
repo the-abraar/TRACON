@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Account, FlightPacket, TraceNode } from "../../avalokita-engine/src/types.ts";
+import type { Account, Decision, FlightPacket, HubItem, HubSnapshot, TraceNode } from "../../avalokita-engine/src/types.ts";
 import { ALERT_COOLDOWN_MS, newlyHolding } from "../src/components/alerts/holding.ts";
+import { buildHubLanes, hubAttentionCount, isOverdue, isUrgentItem } from "../src/components/hub/hubLanes.ts";
 import { COL_W, MIN_GROUP, ROW_H, duration, layoutTrace } from "../src/components/radar/layout.ts";
 import { gap, sortAccounts } from "../src/components/fleet/sortAccounts.ts";
 
@@ -231,4 +232,109 @@ test("readSettings: saved values win, anything invalid falls back to the default
   assert.deepEqual(readSettings("{not json"), DEFAULTS);
   assert.deepEqual(readSettings('{"handover":false,"handoverPct":80}'), { handover: false, handoverPct: 80 });
   assert.deepEqual(readSettings('{"handover":"yes","handoverPct":5}'), DEFAULTS);
+});
+
+test("hubLanes: urgent flag, due <= 3 days, overdue, > 3 days excluded, deduplication, and attention count", () => {
+  const today = "2026-12-09";
+  const mk = (id: string, lane: string, file: "owner" | "agent", extra: Partial<HubItem> = {}): HubItem => ({
+    id,
+    title: id,
+    done: false,
+    lane,
+    file,
+    urgent: false,
+    ...extra,
+  });
+  const items: HubItem[] = [
+    mk("u-lane", "Urgent", "owner"),
+    mk("u-flag", "Setup", "owner", { urgent: true }),
+    mk("due-3", "Ready", "agent", { due: "2026-12-12", urgent: true }), // matches both urgent flag and due <= 3d
+    mk("due-3", "Ready", "agent", { due: "2026-12-12", urgent: true }), // duplicate id
+    mk("overdue", "Review", "owner", { due: "2026-12-07" }),
+    mk("due-4", "Ready", "agent", { due: "2026-12-13" }), // > 3 days: excluded from urgent
+    mk("closed-urgent", "Urgent", "owner", { done: true }),
+    mk("d-open", "Decisions", "owner"),
+    mk("d-answered", "Decisions", "owner"),
+    mk("needs-go", "Needs go", "agent"),
+    mk("together", "Together", "agent"),
+    mk("waiting", "Waiting on owner", "agent"),
+  ];
+
+  assert.equal(isOverdue(items[4]!, today), true);
+  assert.equal(isOverdue(items[2]!, today), false);
+  assert.equal(isUrgentItem(items[5]!, today), false);
+  assert.equal(isUrgentItem(items[6]!, today), false);
+
+  const lanes = buildHubLanes(items, today);
+  assert.deepEqual(lanes.urgent.map((i) => i.id), ["u-lane", "u-flag", "due-3", "overdue"]);
+  assert.deepEqual(lanes.decisions.map((i) => i.id), ["d-open", "d-answered"]);
+  assert.deepEqual(lanes.owner.Setup.map((i) => i.id), ["u-flag"]);
+  assert.deepEqual(lanes.owner.Review.map((i) => i.id), ["overdue"]);
+  assert.deepEqual(lanes.agent.Ready.map((i) => i.id), ["due-3", "due-3", "due-4"]);
+  assert.deepEqual(lanes.agent["Needs go"].map((i) => i.id), ["needs-go"]);
+  assert.deepEqual(lanes.agent.Together.map((i) => i.id), ["together"]);
+  assert.deepEqual(lanes.agent["Waiting on owner"].map((i) => i.id), ["waiting"]);
+
+  const snap: HubSnapshot = {
+    dir: "/tmp/hub",
+    items,
+    projects: [],
+    pending: {},
+    answers: [{ id: "d-answered", answer: "Use option A", time: "2026-12-09T10:00:00Z", device: "local-deck" }],
+  };
+  assert.equal(hubAttentionCount(snap, today), 5, "4 urgent + 1 unanswered decision");
+  assert.equal(hubAttentionCount({ items: [], projects: [], pending: {}, answers: [] }, today), 0);
+});
+
+test("HubView & FleetBar SSR: unconfigured state, live vs queued decision badges, answered state, and switcher badge", async () => {
+  const { createServer } = await import("vite");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const vite = await createServer({ root: new URL("..", import.meta.url).pathname, configFile: false, logLevel: "error", appType: "custom", server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true } });
+  try {
+    const { HubView } = await vite.ssrLoadModule("/src/components/hub/HubView.tsx");
+    const { FleetBar } = await vite.ssrLoadModule("/src/components/fleet/FleetBar.tsx");
+
+    const unconfigured = renderToStaticMarkup(createElement(HubView, { hub: { items: [], projects: [], pending: {}, answers: [] }, decisions: [] }));
+    assert.match(unconfigured, /No hub configured yet\. Run .*tracon hub init.* to create one\./);
+    assert.doesNotMatch(unconfigured, /tracon-setup|tracon-sync/);
+
+    const hub: HubSnapshot = {
+      dir: "/tmp/demo-hub",
+      projects: [{ name: "shop", path: "/tmp/shop", cadence: "daily", lastSync: "2026-12-09T09:00:00Z" }],
+      pending: { shop: 3 },
+      items: [
+        { id: "pick-auth", title: "Pick auth method", done: false, lane: "Decisions", file: "owner", project: "shop", urgent: true, detail: "OAuth or passkeys?" },
+        { id: "pick-name", title: "Pick package name", done: false, lane: "Decisions", file: "owner", project: "shop", urgent: false },
+        { id: "dns-setup", title: "Point DNS", done: false, lane: "Setup", file: "owner", urgent: false, due: "2026-12-10" },
+        { id: "ship-docs", title: "Write API docs", done: false, lane: "Ready", file: "agent", project: "shop", urgent: false },
+      ],
+      answers: [{ id: "pick-name", answer: "tracon-hub", time: "2026-12-09T10:00:00Z", device: "local-deck" }],
+    };
+    const liveDecisions: Decision[] = [
+      { id: "live-1", callsign: "CL-DEMO", kind: "permission", tool: "Bash", input: { command: "npm test" }, cwd: "/tmp/shop", createdAt: Date.now() },
+    ];
+    const html = renderToStaticMarkup(createElement(HubView, { hub, decisions: liveDecisions, today: "2026-12-09" }));
+    assert.match(html, /shop/);
+    assert.match(html, /daily/);
+    assert.match(html, /3 pending/);
+    assert.match(html, /LIVE · HELD PROMPT/);
+    assert.match(html, /QUEUED · FROM FILE/);
+    assert.match(html, /Answered \(queued for sync\):.*tracon-hub/);
+    assert.match(html, /Answer for Pick auth method/);
+    assert.doesNotMatch(html, /Answer for Pick package name/, "answered decision hides input form");
+    assert.match(html, /URGENT · 2/);
+    assert.match(html, /SETUP · 1/);
+    assert.match(html, /READY · 1/);
+    assert.match(html, /NEEDS GO · 0/);
+    assert.match(html, /TOGETHER · 0/);
+    assert.match(html, /WAITING ON OWNER · 0/);
+
+    const bar = renderToStaticMarkup(createElement(FleetBar, { flights: [], online: true, view: "radar", onView: () => {}, hubBadge: 2 }));
+    assert.match(bar, /RADAR/);
+    assert.match(bar, /HUB/);
+    assert.match(bar, /2 hub items need attention/);
+  } finally {
+    await vite.close();
+  }
 });
