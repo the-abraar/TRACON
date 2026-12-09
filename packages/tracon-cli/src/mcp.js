@@ -38,7 +38,7 @@ export const TOOLS = [
   },
   {
     name: "hub_inbox",
-    description: "What happened in a project since its last sync: the sessions captured on exit and the commits (tags shown). Use it to update the lists, then call hub_mark_synced.",
+    description: "What happened in a project since its last sync: the sessions captured on exit, the commits (tags shown), and queued owner answers from the UI. Use it to update the lists, then call hub_mark_synced.",
     inputSchema: { type: "object", properties: { project: str("Project name") }, required: ["project"] },
   },
   {
@@ -48,7 +48,7 @@ export const TOOLS = [
   },
 ];
 
-function call(name, a, { dir, git }) {
+function call(name, a, { dir, git, stateDir }) {
   const hub = dir();
   if (name === "hub_list") return readHub(hub).items.filter((i) => !i.done && (!a.lane || i.lane.toLowerCase() === a.lane.toLowerCase()) && (!a.project || i.project === a.project));
   if (name === "hub_add") return addItem(hub, a);
@@ -57,7 +57,7 @@ function call(name, a, { dir, git }) {
     return updateItem(hub, id, patch);
   }
   if (name === "hub_register") return register(hub, a.path, a);
-  if (name === "hub_inbox") return inbox(hub, a.project, git);
+  if (name === "hub_inbox") return inbox(hub, a.project, git, stateDir);
   if (name === "hub_mark_synced") return markSynced(hub, a.project, a.head);
   throw new Error(`unknown tool ${name}`);
 }

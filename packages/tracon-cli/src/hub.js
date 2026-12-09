@@ -3,7 +3,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import {
-  addLogEntry, CADENCES, FILES, formatItem, ID, insertInLane, LANES, laneFile, parseList, pendingEvents, projectFor, readHub, readProjects,
+  addLogEntry, CADENCES, FILES, filterOpenAnswers, formatItem, ID, insertInLane, LANES, laneFile, parseHubAnswers, parseList, pendingEvents, projectFor, readHub, readProjects,
 } from "../../avalokita-engine/src/hub.ts";
 
 const read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "");
@@ -136,15 +136,19 @@ export function nudge(dir, cwd) {
   return n ? `TRACON hub: ${n} session${n > 1 ? "s" : ""} in ${p.name} not synced into the hub at ${dir}. Run /tracon-sync when convenient.` : "";
 }
 
-/** What a sync needs: the project's captured sessions and the commits since its last sync (tags show in --decorate). */
-export function inbox(dir, name, git) {
+/** What a sync needs: the project's captured sessions, the commits since its last sync (tags show in --decorate), and queued UI answers. */
+export function inbox(dir, name, git, stateDir) {
   const p = readProjects(dir).find((x) => x.name === name);
   if (!p) throw new Error(`no project "${name}"`);
   const range = p.lastHead ? [`${p.lastHead}..HEAD`] : ["-20"];
+  const answers = stateDir
+    ? filterOpenAnswers(readHub(dir).items, parseHubAnswers(read(join(stateDir, "hub-answers.jsonl"))), name)
+    : [];
   return {
     project: p,
     events: pendingEvents(dir, p),
     commits: (git(p.path, "log", "--oneline", "--decorate", ...range) ?? "").trim().split("\n").filter(Boolean),
     head: git(p.path, "rev-parse", "HEAD")?.trim(),
+    answers,
   };
 }

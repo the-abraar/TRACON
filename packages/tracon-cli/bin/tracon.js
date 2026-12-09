@@ -210,7 +210,7 @@ if (cmd === "hook") {
 } else if (cmd === "mcp") {
   const st = await state();
   const dir = () => st.hubDir() ?? (() => { throw new Error("No hub yet. Run /tracon-setup in Claude Code, or: tracon hub init"); })();
-  await (await import("../src/mcp.js")).serve(process.stdin, process.stdout, { dir, git });
+  await (await import("../src/mcp.js")).serve(process.stdin, process.stdout, { dir, git, stateDir: st.dir });
 } else if (cmd === "hub" && ["capture", "nudge"].includes(flags[0])) {
   // Run by the plugin's SessionEnd / SessionStart hooks: whatever goes wrong, exit 0 and leave the session alone.
   try {

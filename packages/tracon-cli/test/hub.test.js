@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -96,4 +96,52 @@ test("tracon mcp: initialize, list tools, add and list over stdio", async () => 
   assert.equal(JSON.parse(replies[3].result.content[0].text)[0].title, "Create the Stripe account");
   assert.equal(replies[4].result.isError, true);
   assert.equal(replies[5].error.code, -32601);
+});
+
+test("inbox and tracon mcp hub_inbox return queued answers for matching open items only", async () => {
+  const hub = join(tmp, "h4");
+  initHub(hub, git);
+  const app = join(tmp, "app");
+  const other = join(tmp, "other");
+  mkdirSync(app, { recursive: true });
+  mkdirSync(other, { recursive: true });
+  git(app, "init", "-q", "-b", "main");
+  git(app, "commit", "-q", "--allow-empty", "-m", "init");
+  register(hub, app, { name: "app" });
+  register(hub, other, { name: "other" });
+
+  addItem(hub, { lane: "Decisions", id: "pick-auth", title: "Pick auth", project: "app" });
+  addItem(hub, { lane: "Decisions", id: "global-q", title: "Pick license" }); // no project
+  addItem(hub, { lane: "Decisions", id: "other-q", title: "Other choice", project: "other" });
+  addItem(hub, { lane: "Decisions", id: "done-q", title: "Finished choice", project: "app" });
+  updateItem(hub, "done-q", { done: true });
+
+  const stateDir = join(tmp, "h4-state");
+  mkdirSync(stateDir, { recursive: true });
+  const a1 = { id: "pick-auth", answer: "Use passkeys", time: "2026-12-09T12:00:00.000Z", device: "local" };
+  const a2 = { id: "global-q", answer: "Apache-2.0", time: "2026-12-09T12:01:00.000Z", device: "device" };
+  const aOther = { id: "other-q", answer: "Keep it", time: "2026-12-09T12:02:00.000Z", device: "local" };
+  const aDone = { id: "done-q", answer: "Old", time: "2026-12-09T12:03:00.000Z", device: "local" };
+  const aGone = { id: "missing", answer: "Ghost", time: "2026-12-09T12:04:00.000Z", device: "local" };
+  writeFileSync(
+    join(stateDir, "hub-answers.jsonl"),
+    [JSON.stringify(a1), "corrupt line", "", JSON.stringify(a2), JSON.stringify(aOther), JSON.stringify(aDone), JSON.stringify(aGone)].join("\n") + "\n",
+  );
+
+  const box = inbox(hub, "app", git, stateDir);
+  assert.deepEqual(box.answers, [a1, a2]);
+  assert.deepEqual(inbox(hub, "app", git).answers, []);
+
+  const bin = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const child = spawn(process.execPath, [bin, "mcp"], { env: { ...process.env, TRACON_STATE: stateDir, TRACON_HUB: hub } });
+  const msgs = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "hub_inbox", arguments: { project: "app" } } },
+  ];
+  child.stdin.end(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n");
+  let out = "";
+  for await (const c of child.stdout) out += c;
+  const replies = out.trim().split("\n").map((l) => JSON.parse(l));
+  const mcpInbox = JSON.parse(replies[1].result.content[0].text);
+  assert.deepEqual(mcpInbox.answers, [a1, a2]);
 });
