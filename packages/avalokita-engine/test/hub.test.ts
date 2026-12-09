@@ -120,3 +120,45 @@ test("readHubSnapshot builds pending counts and filters answers to open items (f
   assert.deepEqual(snap.pending, { shop: 2, docs: 1 });
   assert.deepEqual(snap.answers, [a1]);
 });
+
+test("parseItem and formatItem round-trip after dependencies and profile cleanly", () => {
+  const line = "- [ ] `ship-v2` **Ship v2 release** (app, due 2026-12-22, urgent, after build-api,write-docs, profile deep): final checks";
+  const parsed = parseItem(line, "Ready", "agent")!;
+  assert.deepEqual(parsed, {
+    id: "ship-v2",
+    title: "Ship v2 release",
+    done: false,
+    lane: "Ready",
+    file: "agent",
+    project: "app",
+    due: "2026-12-22",
+    urgent: true,
+    after: ["build-api", "write-docs"],
+    profile: "deep",
+    detail: "final checks",
+  });
+  assert.equal(formatItem(parsed), line);
+
+  // When `after` is first or only metadata, comma-joined ids never leak into `project`
+  const onlyAfter = parseItem("- [ ] `step-2` **Step 2** (after task-a,task-b)", "Ready", "agent")!;
+  assert.deepEqual(onlyAfter.after, ["task-a", "task-b"]);
+  assert.equal(onlyAfter.project, undefined);
+  assert.equal("profile" in onlyAfter, false);
+
+  const reordered = parseItem("- [ ] `step-3` **Step 3** (after task-a,task-b, profile fast, urgent, web)", "Ready", "agent")!;
+  assert.deepEqual(reordered.after, ["task-a", "task-b"]);
+  assert.equal(reordered.profile, "fast");
+  assert.equal(reordered.project, "web");
+  assert.equal(reordered.urgent, true);
+
+  // formatItem sanitizes parens, commas, and whitespace inside after/profile
+  const sanitized = formatItem({
+    id: "safe",
+    title: "Safe",
+    done: false,
+    urgent: false,
+    after: ["task-a", "bad (id),x"],
+    profile: "deep\n(v2), ",
+  });
+  assert.equal(sanitized, "- [ ] `safe` **Safe** (after task-a,badidx, profile deep v2)");
+});

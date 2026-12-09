@@ -500,3 +500,54 @@ test("CLI: TRACON_HUB_SYNCING=1 short-circuits capture/nudge, and hub sync --due
   assert.equal(ran.hub, hub);
   assert.equal(ran.state, stateDir);
 });
+
+test("addItem, updateItem, and MCP hub_add/hub_update support after (array or string) and profile", async () => {
+  const hub = join(tmp, "h-after");
+  initHub(hub, git);
+
+  const a1 = addItem(hub, { lane: "Ready", id: "step-a", title: "Step A", project: "app", after: ["prep-1", "prep-2"], profile: "fast" });
+  assert.deepEqual(a1.after, ["prep-1", "prep-2"]);
+  assert.equal(a1.profile, "fast");
+  assert.match(read(hub, "AGENT_WORKS.md"), /\(app, after prep-1,prep-2, profile fast\)/);
+
+  const a2 = addItem(hub, { lane: "Ready", id: "step-b", title: "Step B", after: "step-a, prep-2", profile: "deep" });
+  assert.deepEqual(a2.after, ["step-a", "prep-2"]);
+  assert.equal(a2.profile, "deep");
+
+  // Preserved on lane move; cleared when empty
+  const moved = updateItem(hub, "step-a", { lane: "Together" });
+  assert.deepEqual(moved.after, ["prep-1", "prep-2"]);
+  assert.equal(moved.profile, "fast");
+  const cleared = updateItem(hub, "step-a", { after: "", profile: "" });
+  assert.equal("after" in cleared, false);
+  assert.equal("profile" in cleared, false);
+  assert.doesNotMatch(read(hub, "AGENT_WORKS.md"), /`step-a`.*\((?:after|profile)/);
+
+  // Invalid after / profile rejected
+  assert.throws(() => addItem(hub, { lane: "Ready", title: "Bad", after: ["bad id"] }), /invalid after id/);
+  assert.throws(() => addItem(hub, { lane: "Ready", title: "Bad2", profile: "a,b" }), /invalid profile/);
+
+  // MCP hub_add and hub_update round-trip
+  const bin = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const child = spawn(process.execPath, [bin, "mcp"], { env: { ...process.env, TRACON_STATE: join(tmp, "h-after-state"), TRACON_HUB: hub } });
+  const msgs = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "hub_add", arguments: { lane: "Ready", id: "mcp-task", title: "MCP task", after: ["step-b"], profile: "standard" } } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "hub_update", arguments: { id: "mcp-task", after: "step-a,step-b", profile: "deep" } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "hub_list", arguments: { lane: "Ready" } } },
+  ];
+  child.stdin.end(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n");
+  let out = "";
+  for await (const c of child.stdout) out += c;
+  const replies = out.trim().split("\n").map((l) => JSON.parse(l));
+  const added = JSON.parse(replies[1].result.content[0].text);
+  assert.deepEqual(added.after, ["step-b"]);
+  assert.equal(added.profile, "standard");
+  const updated = JSON.parse(replies[2].result.content[0].text);
+  assert.deepEqual(updated.after, ["step-a", "step-b"]);
+  assert.equal(updated.profile, "deep");
+  const listed = JSON.parse(replies[3].result.content[0].text);
+  const found = listed.find((i) => i.id === "mcp-task");
+  assert.deepEqual(found.after, ["step-a", "step-b"]);
+  assert.equal(found.profile, "deep");
+});
