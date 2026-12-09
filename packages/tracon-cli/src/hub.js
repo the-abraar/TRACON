@@ -133,7 +133,7 @@ export function capture(dir, hook, git, now = new Date()) {
 export function nudge(dir, cwd) {
   const p = projectFor(readProjects(dir), resolve(cwd));
   const n = p ? pendingEvents(dir, p).length : 0;
-  return n ? `TRACON hub: ${n} session${n > 1 ? "s" : ""} in ${p.name} not synced into the hub at ${dir}. Run /tracon-sync when convenient.` : "";
+  return n ? `TRACON hub: ${n} session${n > 1 ? "s" : ""} in ${p.name} not synced into the hub at ${dir}. Run /tracon:sync when convenient.` : "";
 }
 
 /** What a sync needs: the project's captured sessions and the commits since its last sync (tags show in --decorate). */

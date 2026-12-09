@@ -3,6 +3,7 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseTiers, TIERS } from "../../avalokita-engine/src/airspace.ts";
+import { FILES, parseList } from "../../avalokita-engine/src/hub.ts";
 import { parseQuotaFiles, readUsage } from "../../avalokita-engine/src/quota.ts";
 import { claudeProfiles } from "../../avalokita-engine/src/scanners/claude.ts";
 import { LABEL, plistPath, serviceState } from "./service.js";
@@ -144,6 +145,62 @@ export function configProblems(dir, home, pathDirs) {
   return { problems, checked };
 }
 
+/** Plugin status `[level, msg]` for one profile: checks `enabledPlugins` and `plugins/installed_plugins.json`. */
+function pluginStatus(dir) {
+  let settings;
+  const settingsFile = join(dir, "settings.json");
+  if (existsSync(settingsFile)) {
+    try {
+      settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+    } catch {
+      return ["FAIL", "settings.json is not valid JSON"];
+    }
+  }
+  const enabled = settings?.enabledPlugins?.["tracon@tracon"];
+  let installedFile;
+  const installedPath = join(dir, "plugins", "installed_plugins.json");
+  if (existsSync(installedPath)) {
+    try {
+      installedFile = JSON.parse(readFileSync(installedPath, "utf8"));
+    } catch {
+      return ["FAIL", "plugins/installed_plugins.json is not valid JSON"];
+    }
+  }
+  const installed = installedFile?.plugins?.["tracon@tracon"];
+  const recorded = Array.isArray(installed) ? installed.length > 0 : Boolean(installed);
+  const hasInstall = Array.isArray(installed) && installed.some((i) => typeof i?.installPath === "string" && existsSync(i.installPath));
+  if (enabled === true && hasInstall) return ["ok", "tracon@tracon installed"];
+  if ((enabled === true || recorded) && !hasInstall) return ["FAIL", "tracon@tracon enabled/recorded but missing installPath: run tracon setup"];
+  if (hasInstall) return ["warn", "tracon@tracon installed but disabled in settings.json"];
+  return ["warn", "not installed: run tracon setup"];
+}
+
+/** Hub status `[level, msg]` for a configured hub folder (or warn when unconfigured). */
+function hubStatus(hubDir) {
+  if (!hubDir) return ["warn", "not configured (run /tracon:setup in Claude Code, or tracon hub init)"];
+  try {
+    if (!existsSync(hubDir) || !statSync(hubDir).isDirectory()) return ["FAIL", `${hubDir} does not exist: run tracon hub init`];
+    const listFiles = ["owner", "agent"].map((f) => [f, join(hubDir, FILES[f])]).filter(([, p]) => existsSync(p) && statSync(p).isFile());
+    if (!listFiles.length) return ["FAIL", `${hubDir} has neither ${FILES.owner} nor ${FILES.agent}: run tracon hub init`];
+    const projectsFile = join(hubDir, "projects.json");
+    let projects = [];
+    if (existsSync(projectsFile)) {
+      let parsed;
+      try {
+        parsed = JSON.parse(readFileSync(projectsFile, "utf8"));
+      } catch {
+        return ["FAIL", `${projectsFile} is not valid JSON`];
+      }
+      if (!Array.isArray(parsed?.projects)) return ["FAIL", `${projectsFile} is missing a projects array`];
+      projects = parsed.projects;
+    }
+    const items = listFiles.flatMap(([f, p]) => parseList(readFileSync(p, "utf8"), f).filter((i) => !i.done));
+    return ["ok", `${hubDir} (${items.length} open item(s), ${projects.length} project(s))`];
+  } catch (e) {
+    return ["FAIL", `${hubDir}: ${e.message}`];
+  }
+}
+
 /**
  * The doctor's lines ("ok   <check>: ...", "warn ...", "FAIL ...").
  * run(bin, ...args) returns stdout or undefined; tailscale(...args) the same for the tailscale CLI.
@@ -208,6 +265,10 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
     const { problems, checked } = configProblems(p.dir, home, pathDirs);
     say(problems.length ? "warn" : "ok", `config ${show(p.name)}`, problems.length ? problems.join("; ") : `${checked} hook and MCP command(s) checked`);
   }
+  for (const p of profiles) {
+    const [level, msg] = pluginStatus(p.dir);
+    say(level, `plugin ${show(p.name)}`, msg);
+  }
 
   // state dir: secret, pairing, push
   const dir = cfg.TRACON_STATE ?? join(home, ".config", "tracon");
@@ -222,6 +283,19 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   }
   say(paired ? "ok" : "FAIL", "pairing", paired ? "device token set" : "no device token: run tracon pair");
   say(subs ? "ok" : "FAIL", "push", subs ? `${subs} device(s) subscribed` : "no device subscribed: open the paired app and allow notifications");
+  const hubFile = join(dir, "hub.json");
+  let hubJson;
+  let hubJsonError = false;
+  if (existsSync(hubFile)) {
+    try {
+      hubJson = JSON.parse(readFileSync(hubFile, "utf8"));
+    } catch {
+      hubJsonError = true;
+    }
+  }
+  const hubDir = cfg.TRACON_HUB || env.TRACON_HUB || (typeof hubJson?.dir === "string" && hubJson.dir ? hubJson.dir : undefined);
+  const [hubLevel, hubMsg] = hubJsonError ? ["FAIL", `${hubFile} is not valid JSON`] : hubStatus(hubDir);
+  say(hubLevel, "hub", hubMsg);
 
   // Tailscale and the serve mapping to the remote port
   const ts = tailscale("status", "--json");

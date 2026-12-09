@@ -60,6 +60,7 @@ test("register, capture on exit, nudge on start, inbox and mark synced", () => {
   assert.deepEqual([ev.project, ev.branch, ev.session], ["proj", "main", "s1"]);
   assert.doesNotMatch(read(hub, "inbox.jsonl"), /secret/, "no prompt text is kept");
   assert.match(nudge(hub, repo), /1 session in proj not synced/);
+  assert.match(nudge(hub, repo), /\/tracon:sync/);
   assert.equal(nudge(hub, tmp), "");
 
   const box = inbox(hub, "proj", git);

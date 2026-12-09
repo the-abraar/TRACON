@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { configProblems } from "../src/doctor.js";
+import { configProblems, doctor } from "../src/doctor.js";
 import { hookCommand, withHooks } from "../src/hooks.js";
 import { plist, plistPath } from "../src/service.js";
 
@@ -147,4 +147,95 @@ test("configProblems: missing hook scripts (settings and plugins) and MCP comman
   ]);
   assert.equal(checked, 2 + 2 + 2 + 3 + 1);
   assert.ok(!problems.join().includes(SECRET));
+});
+
+test("doctor plugin check: ok when enabled with installPath, warn when uninstalled, FAIL when broken", async () => {
+  const home = join(tmp, "plugin-home");
+  const state = join(tmp, "plugin-state");
+  const installDir = join(tmp, "plugin-cache");
+  mkdirSync(installDir, { recursive: true });
+
+  // default ~/.claude: not installed -> warn
+  mkdirSync(join(home, ".claude", "projects"), { recursive: true });
+  // ~/.claude-a: enabled and installPath exists -> ok
+  mkdirSync(join(home, ".claude-a", "projects"), { recursive: true });
+  write(join(home, ".claude-a", "settings.json"), JSON.stringify({ enabledPlugins: { "tracon@tracon": true } }));
+  write(join(home, ".claude-a", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "tracon@tracon": [{ installPath: installDir }] } }));
+  // ~/.claude-b: enabled without installed_plugins.json entry -> FAIL
+  mkdirSync(join(home, ".claude-b", "projects"), { recursive: true });
+  write(join(home, ".claude-b", "settings.json"), JSON.stringify({ enabledPlugins: { "tracon@tracon": true } }));
+  // ~/.claude-c: recorded with missing installPath -> FAIL
+  mkdirSync(join(home, ".claude-c", "projects"), { recursive: true });
+  write(join(home, ".claude-c", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "tracon@tracon": [{ installPath: join(tmp, "gone") }] } }));
+  // ~/.claude-d: valid installPath but explicitly disabled -> warn disabled
+  mkdirSync(join(home, ".claude-d", "projects"), { recursive: true });
+  write(join(home, ".claude-d", "settings.json"), JSON.stringify({ enabledPlugins: { "tracon@tracon": false } }));
+  write(join(home, ".claude-d", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "tracon@tracon": [{ installPath: installDir }] } }));
+
+  const lines = await doctor({
+    home,
+    env: { PATH: process.env.PATH, TRACON_PORT: "1", TRACON_REMOTE_PORT: "2", TRACON_STATE: state },
+    uid: 501,
+    run: () => undefined,
+    tailscale: () => undefined,
+  });
+  const line = (check) => lines.find((l) => l.slice(5).startsWith(`${check}:`)) ?? `(no ${check} line)`;
+  assert.match(line("plugin ~/.claude"), /^warn .*not installed: run tracon setup/);
+  assert.match(line("plugin ~/.claude-a"), /^ok .*tracon@tracon installed/);
+  assert.match(line("plugin ~/.claude-b"), /^FAIL .*tracon@tracon enabled\/recorded but missing installPath/);
+  assert.match(line("plugin ~/.claude-c"), /^FAIL .*tracon@tracon enabled\/recorded but missing installPath/);
+  assert.match(line("plugin ~/.claude-d"), /^warn .*tracon@tracon installed but disabled/);
+});
+
+test("doctor hub check: warn unconfigured, ok parsed, FAIL missing or corrupt", async () => {
+  const runDoctor = async (home, state, hub) => {
+    const lines = await doctor({
+      home,
+      env: { PATH: process.env.PATH, TRACON_PORT: "1", TRACON_REMOTE_PORT: "2", TRACON_STATE: state, ...(hub ? { TRACON_HUB: hub } : {}) },
+      uid: 501,
+      run: () => undefined,
+      tailscale: () => undefined,
+    });
+    return lines.find((l) => l.slice(5).startsWith("hub:")) ?? "(no hub line)";
+  };
+
+  const home = join(tmp, "hub-home");
+  mkdirSync(join(home, ".claude", "projects"), { recursive: true });
+
+  // 1. Unconfigured
+  assert.match(await runDoctor(home, join(tmp, "hub-state-none")), /^warn hub: not configured \(run \/tracon:setup in Claude Code, or tracon hub init\)/);
+
+  // 2. Configured via hub.json and valid (counts only open items, ignores [x])
+  const state2 = join(tmp, "hub-state-ok");
+  const hubOk = join(tmp, "hub-ok");
+  write(join(state2, "hub.json"), JSON.stringify({ dir: hubOk }));
+  write(join(hubOk, "OWNER_WORKS.md"), "# Owner\n\n## Setup\n\n- [ ] `a` **Do thing**\n- [x] `b` **Done thing**\n");
+  write(join(hubOk, "AGENT_WORKS.md"), "# Agent\n\n## Ready\n\n- [ ] `c` **Agent thing**\n");
+  write(join(hubOk, "projects.json"), JSON.stringify({ projects: [{ name: "p", path: "/tmp/p", cadence: "manual" }] }));
+  assert.equal(await runDoctor(home, state2), `ok   hub: ${hubOk} (2 open item(s), 1 project(s))`);
+
+  // 3. Missing hub folder -> FAIL
+  assert.match(await runDoctor(home, join(tmp, "hub-state-missing"), join(tmp, "does-not-exist")), /^FAIL hub: .*does not exist/);
+
+  // 4. Hub folder without OWNER_WORKS.md or AGENT_WORKS.md -> FAIL
+  const hubEmpty = join(tmp, "hub-empty");
+  mkdirSync(hubEmpty, { recursive: true });
+  assert.match(await runDoctor(home, join(tmp, "hub-state-empty"), hubEmpty), /^FAIL hub: .*neither OWNER_WORKS\.md nor AGENT_WORKS\.md/);
+
+  // 5. Corrupt projects.json -> FAIL
+  const hubBadJson = join(tmp, "hub-bad-json");
+  write(join(hubBadJson, "OWNER_WORKS.md"), "# Owner\n");
+  write(join(hubBadJson, "projects.json"), "{oops");
+  assert.match(await runDoctor(home, join(tmp, "hub-state-badjson"), hubBadJson), /^FAIL hub: .*not valid JSON/);
+
+  // 6. projects.json without projects array -> FAIL
+  const hubNoArray = join(tmp, "hub-no-array");
+  write(join(hubNoArray, "AGENT_WORKS.md"), "# Agent\n");
+  write(join(hubNoArray, "projects.json"), JSON.stringify({ projects: "nope" }));
+  assert.match(await runDoctor(home, join(tmp, "hub-state-noarray"), hubNoArray), /^FAIL hub: .*missing a projects array/);
+
+  // 7. Corrupt hub.json -> FAIL
+  const stateBadHub = join(tmp, "hub-state-badhubjson");
+  write(join(stateBadHub, "hub.json"), "{oops");
+  assert.match(await runDoctor(home, stateBadHub), /^FAIL hub: .*hub\.json is not valid JSON/);
 });

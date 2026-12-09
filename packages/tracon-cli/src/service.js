@@ -1,6 +1,7 @@
 // macOS LaunchAgent that starts the engine at login and restarts it if it dies (`tracon service install`).
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 // The label the hand-copied plist used before `tracon service` existed, so an install replaces that one instead of racing it for the port.
 export const LABEL = "com.blackbird.tracon";
@@ -58,4 +59,54 @@ export function serviceState(printed) {
   const state = printed.match(/^\s*state = (.+)$/m)?.[1] ?? "unknown";
   const pid = printed.match(/^\s*pid = (\d+)$/m)?.[1];
   return pid ? `${state}, pid ${pid}` : state;
+}
+
+/** Runs `launchctl` with `args`, returning stdout or undefined on failure. */
+export function runLaunchctl(args, env = process.env) {
+  try {
+    return execFileSync("launchctl", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Installs or reloads the macOS LaunchAgent plist and bootstraps it into launchd.
+ * In `dryRun` mode, logs the plist and launchctl commands without modifying files or launchd.
+ */
+export async function installService({
+  home,
+  uid = process.getuid(),
+  env = process.env,
+  program,
+  dryRun = false,
+  launchctl = (...args) => runLaunchctl(args, env),
+  log = console.log,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  cwd = process.cwd(),
+}) {
+  const file = plistPath(home);
+  const domain = `gui/${uid}`;
+  const run = (...args) => (dryRun ? void log(`would run: launchctl ${args.join(" ")}`) : launchctl(...args));
+  run("bootout", `${domain}/${LABEL}`); // stop the old one; fails harmlessly if none is loaded
+  const body = plist(program, logPath(home), traconEnv(env, cwd));
+  if (dryRun) {
+    log(`would write ${file}:\n${body}`);
+  } else {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, body);
+  }
+  let ok = run("bootstrap", domain, file);
+  // a bootout finishes asynchronously, so the first bootstrap can fail with "Input/output error"
+  for (let i = 0; !dryRun && ok === undefined && i < 5; i++) {
+    await sleep(1000);
+    ok = run("bootstrap", domain, file);
+  }
+  if (!dryRun && ok === undefined) {
+    throw new Error(`launchctl bootstrap failed. Try: launchctl bootstrap ${domain} ${file}`);
+  }
+  if (!dryRun) {
+    log(`Installed ${file}: the engine starts at login and restarts if it dies. Log: ${logPath(home)}. Check: tracon service status`);
+  }
+  return { file, domain };
 }
