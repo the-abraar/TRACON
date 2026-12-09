@@ -1,0 +1,14 @@
+{
+  "name": "tracon",
+  "description": "TRACON air traffic control and shared owner/agent work hub for Claude Code.",
+  "owner": {
+    "name": "the-abraar"
+  },
+  "plugins": [
+    {
+      "name": "tracon",
+      "source": "./plugin",
+      "description": "Shared owner/agent work hub, SessionStart/SessionEnd capture hooks, MCP hub tools, and workflow skills for TRACON."
+    }
+  ]
+}
