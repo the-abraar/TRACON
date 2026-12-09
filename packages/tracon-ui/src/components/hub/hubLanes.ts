@@ -8,7 +8,7 @@ export {
   isUrgentItem,
   localDate,
   type HubLanes,
-} from "../../../../avalokita-engine/src/hub.ts";
+} from "../../../../avalokita-engine/src/hubLanes.ts";
 
 export type HubPanelMode = "pair" | "connecting" | "hub";
 

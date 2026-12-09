@@ -151,6 +151,14 @@ test("parseItem and formatItem round-trip after dependencies and profile cleanly
   assert.equal(reordered.project, "web");
   assert.equal(reordered.urgent, true);
 
+  // An id named `urgent` inside comma-joined `after` stays in `after`, while `, urgent` sets the urgent flag
+  const afterUrgentId = parseItem("- [ ] `step-4` **Step 4** (after task-a,urgent)", "Ready", "agent")!;
+  assert.deepEqual(afterUrgentId.after, ["task-a", "urgent"]);
+  assert.equal(afterUrgentId.urgent, false);
+  const afterPlusUrgentFlag = parseItem("- [ ] `step-5` **Step 5** (after task-a, urgent)", "Ready", "agent")!;
+  assert.deepEqual(afterPlusUrgentFlag.after, ["task-a"]);
+  assert.equal(afterPlusUrgentFlag.urgent, true);
+
   // formatItem sanitizes parens, commas, and whitespace inside after/profile
   const sanitized = formatItem({
     id: "safe",

@@ -257,7 +257,6 @@ if (cmd === "hook") {
   const parseHubArgs = (args, { valueFlags = [], boolFlags = [] } = {}) => {
     const valueSet = new Set(valueFlags);
     const boolSet = new Set(boolFlags);
-    const allFlags = new Set([...valueFlags, ...boolFlags]);
     const opts = {};
     const pos = [];
     let restPositional = false;
@@ -275,17 +274,20 @@ if (cmd === "hook") {
         const eq = a.indexOf("=");
         const flag = eq >= 0 ? a.slice(0, eq) : a;
         if (eq >= 0) {
-          if (!valueSet.has(flag)) return { error: `unknown or non-value option ${flag}` };
-          opts[flag] = a.slice(eq + 1);
+          if (!valueSet.has(flag)) return { error: `unknown or non-value option ${flag}`, opts };
+          const val = a.slice(eq + 1);
+          if (!val.trim()) return { error: `empty value for ${flag}`, opts };
+          opts[flag] = val;
         } else if (boolSet.has(flag)) {
           opts[flag] = true;
         } else if (valueSet.has(flag)) {
           const next = args[i + 1];
-          if (next === undefined || allFlags.has(next) || next === "--") return { error: `missing value for ${flag}` };
+          if (next === undefined || next.startsWith("--")) return { error: `missing value for ${flag}`, opts };
+          if (!next.trim()) return { error: `empty value for ${flag}`, opts };
           opts[flag] = next;
           i++;
         } else {
-          return { error: `unknown option ${flag}` };
+          return { error: `unknown option ${flag}`, opts };
         }
       } else {
         pos.push(a);
@@ -340,7 +342,7 @@ if (cmd === "hook") {
       valueFlags: ["--project", "--due", "--id", "--after", "--profile", "--detail"],
       boolFlags: ["--urgent", "--json"],
     });
-    const asJson = flags.includes("--json");
+    const asJson = Boolean(parsed.opts["--json"]);
     if (parsed.error) hubFail(parsed.error, 2, asJson);
     if (parsed.pos.length !== 2) hubFail("usage: tracon hub add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]", 2, asJson);
     const [lane, title] = parsed.pos;
@@ -386,7 +388,7 @@ if (cmd === "hook") {
     }
   } else if (sub === "done") {
     const parsed = parseHubArgs(flags.slice(1), { valueFlags: ["--note"], boolFlags: ["--json"] });
-    const asJson = flags.includes("--json");
+    const asJson = Boolean(parsed.opts["--json"]);
     if (parsed.error) hubFail(parsed.error, 2, asJson);
     if (parsed.pos.length !== 1) hubFail("usage: tracon hub done <id> [--note N] [--json]", 2, asJson);
     const [id] = parsed.pos;
@@ -404,7 +406,7 @@ if (cmd === "hook") {
     }
   } else if (sub === "move") {
     const parsed = parseHubArgs(flags.slice(1), { boolFlags: ["--json"] });
-    const asJson = flags.includes("--json");
+    const asJson = Boolean(parsed.opts["--json"]);
     if (parsed.error) hubFail(parsed.error, 2, asJson);
     if (parsed.pos.length !== 2) hubFail("usage: tracon hub move <id> <lane> [--json]", 2, asJson);
     const [id, lane] = parsed.pos;
@@ -424,7 +426,7 @@ if (cmd === "hook") {
     }
   } else if (sub === "answer") {
     const parsed = parseHubArgs(flags.slice(1), { valueFlags: ["--device"], boolFlags: ["--json"] });
-    const asJson = flags.includes("--json");
+    const asJson = Boolean(parsed.opts["--json"]);
     if (parsed.error) hubFail(parsed.error, 2, asJson);
     if (parsed.pos.length !== 2) hubFail("usage: tracon hub answer <id> <text> [--device D] [--json]", 2, asJson);
     const [id, answer] = parsed.pos;

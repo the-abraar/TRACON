@@ -620,6 +620,12 @@ test("CLI: tracon hub add|move|done flag parsing, --json, and deterministic exit
   assert.equal(run(["hub", "add", "Ready", "Bad id", "--id", "BAD_ID"]).status, 2);
   assert.equal(run(["hub", "add", "Ready", "Bad due", "--due", "2026-02-30"]).status, 2);
   assert.equal(run(["hub", "add", "Ready", "Bad flag", "--bogus"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Missing val", "--project", "--bogus"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Empty val", "--project", ""]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Empty eq", "--project="]).status, 2);
+  const literalJsonTitle = run(["hub", "add", "Ready", "--", "--json"]);
+  assert.equal(literalJsonTitle.status, 0, literalJsonTitle.stderr);
+  assert.match(literalJsonTitle.stdout, /^Added /);
   assert.equal(run(["hub", "done"]).status, 2);
   assert.equal(run(["hub", "move", "ship-auth"]).status, 2);
   assert.equal(run(["hub", "move", "ship-auth", "NoLane"]).status, 2);
