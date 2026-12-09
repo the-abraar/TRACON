@@ -551,3 +551,75 @@ test("addItem, updateItem, and MCP hub_add/hub_update support after (array or st
   assert.deepEqual(found.after, ["step-a", "step-b"]);
   assert.equal(found.profile, "deep");
 });
+
+test("CLI: tracon hub add|move|done flag parsing, --json, and deterministic exit codes", () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-amd-home");
+  const hub = join(tmp, "cli-amd-hub");
+  const stateDir = join(tmp, "cli-amd-state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  initHub(hub, git);
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+
+  const envWithHub = { ...process.env, HOME: home, TRACON_STATE: stateDir, TRACON_HUB: hub };
+  const run = (args, customEnv = envWithHub) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: customEnv });
+
+  // Boolean flags (--urgent, --json) before/between positional args must NOT consume positionals
+  const added = run([
+    "hub", "add", "--urgent", "Ready", "--json", "Ship auth flow",
+    "--project", "web", "--due", "2026-12-25", "--id", "ship-auth",
+    "--after", "init-db,setup-oauth", "--profile", "deep", "--detail", "needs tests",
+  ]);
+  assert.equal(added.status, 0, added.stderr);
+  const addedJson = JSON.parse(added.stdout);
+  assert.equal(addedJson.ok, true);
+  assert.equal(addedJson.item.id, "ship-auth");
+  assert.equal(addedJson.item.lane, "Ready");
+  assert.equal(addedJson.item.title, "Ship auth flow");
+  assert.equal(addedJson.item.urgent, true);
+  assert.equal(addedJson.item.project, "web");
+  assert.equal(addedJson.item.due, "2026-12-25");
+  assert.deepEqual(addedJson.item.after, ["init-db", "setup-oauth"]);
+  assert.equal(addedJson.item.profile, "deep");
+  assert.equal(addedJson.item.detail, "needs tests");
+
+  // Move across files (agent -> owner)
+  const moved = run(["hub", "move", "--json", "ship-auth", "Review"]);
+  assert.equal(moved.status, 0, moved.stderr);
+  const movedJson = JSON.parse(moved.stdout);
+  assert.equal(movedJson.ok, true);
+  assert.equal(movedJson.item.lane, "Review");
+  assert.equal(movedJson.item.file, "owner");
+
+  // Done logs the item and takes it off OWNER_WORKS.md
+  const done = run(["hub", "done", "ship-auth", "--note", "merged locally", "--json"]);
+  assert.equal(done.status, 0, done.stderr);
+  const doneJson = JSON.parse(done.stdout);
+  assert.equal(doneJson.ok, true);
+  assert.equal(doneJson.item.logged, true);
+  assert.match(read(hub, "LOG.md"), /`ship-auth` \*\*Ship auth flow\*\* \(web, due 2026-12-25, urgent, after init-db,setup-oauth, profile deep\): merged locally/);
+
+  // Exit code 4: wrong state (already done on done & move, duplicate id on add)
+  assert.equal(run(["hub", "done", "ship-auth"]).status, 4);
+  assert.equal(run(["hub", "move", "ship-auth", "Ready"]).status, 4);
+  assert.equal(run(["hub", "add", "Ready", "Dup", "--id", "ship-auth"]).status, 4);
+
+  // Exit code 3: not found (missing item id, or unconfigured hub)
+  assert.equal(run(["hub", "done", "does-not-exist"]).status, 3);
+  assert.equal(run(["hub", "move", "does-not-exist", "Ready"]).status, 3);
+  const noHubEnv = { ...process.env, HOME: home, TRACON_STATE: join(tmp, "cli-nohub-state") };
+  delete noHubEnv.TRACON_HUB;
+  assert.equal(run(["hub", "add", "Ready", "No hub"], noHubEnv).status, 3);
+  assert.equal(run(["hub", "done", "x"], noHubEnv).status, 3);
+
+  // Exit code 2: usage / bad args / unknown lane / invalid id / invalid due / unknown flag
+  assert.equal(run(["hub", "add", "Ready"]).status, 2);
+  assert.equal(run(["hub", "add", "Someday", "Bad lane"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Bad id", "--id", "BAD_ID"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Bad due", "--due", "2026-02-30"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Bad flag", "--bogus"]).status, 2);
+  assert.equal(run(["hub", "done"]).status, 2);
+  assert.equal(run(["hub", "move", "ship-auth"]).status, 2);
+  assert.equal(run(["hub", "move", "ship-auth", "NoLane"]).status, 2);
+});

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|sync --due [--dry-run] | mcp
+// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|add|done|move|sync --due [--dry-run] | mcp
 // (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
@@ -11,7 +11,7 @@ import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|sync --due [--dry-run] | mcp";
+const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]|done <id> [--note N] [--json]|move <id> <lane> [--json]|sync --due [--dry-run] | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -242,34 +242,174 @@ if (cmd === "hook") {
     dryRun: syncFlags.includes("--dry-run"),
   });
   if (res.errors.length) process.exit(1);
-} else if (cmd === "hub" && ["init", "register", "list"].includes(flags[0])) {
+} else if (cmd === "hub" && ["init", "register", "list", "add", "done", "move"].includes(flags[0])) {
+  const parseHubArgs = (args, { valueFlags = [], boolFlags = [] } = {}) => {
+    const valueSet = new Set(valueFlags);
+    const boolSet = new Set(boolFlags);
+    const allFlags = new Set([...valueFlags, ...boolFlags]);
+    const opts = {};
+    const pos = [];
+    let restPositional = false;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (restPositional) {
+        pos.push(a);
+        continue;
+      }
+      if (a === "--") {
+        restPositional = true;
+        continue;
+      }
+      if (a.startsWith("--")) {
+        const eq = a.indexOf("=");
+        const flag = eq >= 0 ? a.slice(0, eq) : a;
+        if (eq >= 0) {
+          if (!valueSet.has(flag)) return { error: `unknown or non-value option ${flag}` };
+          opts[flag] = a.slice(eq + 1);
+        } else if (boolSet.has(flag)) {
+          opts[flag] = true;
+        } else if (valueSet.has(flag)) {
+          const next = args[i + 1];
+          if (next === undefined || allFlags.has(next) || next === "--") return { error: `missing value for ${flag}` };
+          opts[flag] = next;
+          i++;
+        } else {
+          return { error: `unknown option ${flag}` };
+        }
+      } else {
+        pos.push(a);
+      }
+    }
+    return { opts, pos };
+  };
+  const hubFail = (msg, code, asJson = false) => {
+    console.error(asJson ? JSON.stringify({ ok: false, error: msg }) : `tracon: ${msg}`);
+    process.exit(code);
+  };
+  const hubOk = (payload, text, asJson = false) => console.log(asJson ? JSON.stringify({ ok: true, ...payload }) : text);
+  const isValidDate = (d) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+    const parsed = new Date(`${d}T00:00:00.000Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === d;
+  };
+
+  const sub = flags[0];
   const st = await state();
   const hub = await import("../src/hub.js");
-  const opt = (name) => flags.find((f, i) => flags[i - 1] === name);
-  const pos = flags.slice(1).filter((f, i, a) => !f.startsWith("--") && !(a[i - 1] ?? "").startsWith("--"));
-  if (flags[0] === "init") {
-    const dir = resolve(pos[0] ?? st.hubDir() ?? join(homedir(), "tracon-hub"));
+  const { ID, laneFile, readHub } = await import("../../avalokita-engine/src/hub.ts");
+  if (sub === "init") {
+    const parsed = parseHubArgs(flags.slice(1));
+    if (parsed.error) hubFail(parsed.error, 2);
+    const dir = resolve(parsed.pos[0] ?? st.hubDir() ?? join(homedir(), "tracon-hub"));
     const made = hub.initHub(dir, git);
     st.setHubDir(dir);
     console.log(`Hub: ${dir}${made.length ? ` (made ${made.join(", ")})` : " (files already there, left alone)"}`);
-  } else {
+  } else if (sub === "register") {
+    const parsed = parseHubArgs(flags.slice(1), { valueFlags: ["--cadence", "--name"] });
+    if (parsed.error) hubFail(parsed.error, 2);
     const dir = st.hubDir();
     if (!dir) (console.error("No hub yet. Run: tracon hub init [folder]"), process.exit(1));
-    if (flags[0] === "register") {
-      try {
-        const p = hub.register(dir, pos[0] ?? process.cwd(), { name: opt("--name"), cadence: opt("--cadence") });
-        console.log(`Registered ${p.name} (${p.path}), sync: ${p.cadence}`);
-      } catch (e) {
-        (console.error(`tracon: ${e.message}`), process.exit(1));
-      }
-    } else {
-      const { readHub } = await import("../../avalokita-engine/src/hub.ts");
-      const { items } = readHub(dir);
-      for (const lane of [...new Set(items.map((i) => i.lane))]) {
-        console.log(`\n${lane}`);
-        for (const i of items.filter((x) => x.lane === lane && !x.done)) console.log(`  ${i.urgent ? "!" : " "} ${i.id}  ${i.title}${i.project ? `  (${i.project}${i.due ? `, due ${i.due}` : ""})` : ""}`);
-      }
-      if (!items.length) console.log(`No open items in ${dir}`);
+    try {
+      const p = hub.register(dir, parsed.pos[0] ?? process.cwd(), { name: parsed.opts["--name"], cadence: parsed.opts["--cadence"] });
+      console.log(`Registered ${p.name} (${p.path}), sync: ${p.cadence}`);
+    } catch (e) {
+      (console.error(`tracon: ${e.message}`), process.exit(1));
+    }
+  } else if (sub === "list") {
+    const dir = st.hubDir();
+    if (!dir) (console.error("No hub yet. Run: tracon hub init [folder]"), process.exit(1));
+    const { items } = readHub(dir);
+    for (const lane of [...new Set(items.map((i) => i.lane))]) {
+      console.log(`\n${lane}`);
+      for (const i of items.filter((x) => x.lane === lane && !x.done)) console.log(`  ${i.urgent ? "!" : " "} ${i.id}  ${i.title}${i.project ? `  (${i.project}${i.due ? `, due ${i.due}` : ""})` : ""}`);
+    }
+    if (!items.length) console.log(`No open items in ${dir}`);
+  } else if (sub === "add") {
+    const parsed = parseHubArgs(flags.slice(1), {
+      valueFlags: ["--project", "--due", "--id", "--after", "--profile", "--detail"],
+      boolFlags: ["--urgent", "--json"],
+    });
+    const asJson = flags.includes("--json");
+    if (parsed.error) hubFail(parsed.error, 2, asJson);
+    if (parsed.pos.length !== 2) hubFail("usage: tracon hub add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]", 2, asJson);
+    const [lane, title] = parsed.pos;
+    const where = laneFile(lane);
+    if (!where) hubFail(`unknown lane "${lane}"`, 2, asJson);
+    if (!String(title).trim()) hubFail("title is required", 2, asJson);
+    const id = parsed.opts["--id"];
+    if (id !== undefined && !ID.test(id)) hubFail(`invalid id "${id}"`, 2, asJson);
+    const due = parsed.opts["--due"];
+    if (due !== undefined && !isValidDate(due)) hubFail(`invalid due date "${due}" (expected YYYY-MM-DD)`, 2, asJson);
+    const afterRaw = parsed.opts["--after"];
+    let after;
+    if (afterRaw !== undefined) {
+      after = afterRaw.split(",").map((s) => s.trim()).filter(Boolean);
+      if (!after.length || after.some((x) => !ID.test(x))) hubFail(`invalid after id list "${afterRaw}"`, 2, asJson);
+    }
+    const profileRaw = parsed.opts["--profile"];
+    let profile;
+    if (profileRaw !== undefined) {
+      profile = profileRaw.replace(/\s+/g, " ").trim();
+      if (!profile || /[(),]/.test(profile)) hubFail(`invalid profile "${profileRaw}"`, 2, asJson);
+    }
+    const dir = st.hubDir();
+    if (!dir) hubFail("No hub yet. Run: tracon hub init [folder]", 3, asJson);
+    if (id !== undefined && (readHub(dir).items.some((i) => i.id === id) || hub.logIds(dir).includes(id))) {
+      hubFail(`id "${id}" is already used`, 4, asJson);
+    }
+    try {
+      const item = hub.addItem(dir, {
+        lane: where.lane,
+        title,
+        id,
+        project: parsed.opts["--project"],
+        due,
+        urgent: Boolean(parsed.opts["--urgent"]),
+        after,
+        profile,
+        detail: parsed.opts["--detail"],
+      });
+      hubOk({ item }, `Added ${item.id} to ${item.lane}: ${item.title}`, asJson);
+    } catch (e) {
+      hubFail(e.message, 1, asJson);
+    }
+  } else if (sub === "done") {
+    const parsed = parseHubArgs(flags.slice(1), { valueFlags: ["--note"], boolFlags: ["--json"] });
+    const asJson = flags.includes("--json");
+    if (parsed.error) hubFail(parsed.error, 2, asJson);
+    if (parsed.pos.length !== 1) hubFail("usage: tracon hub done <id> [--note N] [--json]", 2, asJson);
+    const [id] = parsed.pos;
+    if (!String(id).trim()) hubFail("id is required", 2, asJson);
+    const dir = st.hubDir();
+    if (!dir) hubFail("No hub yet. Run: tracon hub init [folder]", 3, asJson);
+    const existing = readHub(dir).items.find((i) => i.id === id);
+    if (existing?.done || (!existing && hub.logIds(dir).includes(id))) hubFail(`item "${id}" is already done`, 4, asJson);
+    if (!existing) hubFail(`no item "${id}"`, 3, asJson);
+    try {
+      const item = hub.updateItem(dir, id, { done: true, note: parsed.opts["--note"] });
+      hubOk({ item }, `Done ${item.id} (logged)`, asJson);
+    } catch (e) {
+      hubFail(e.message, 1, asJson);
+    }
+  } else if (sub === "move") {
+    const parsed = parseHubArgs(flags.slice(1), { boolFlags: ["--json"] });
+    const asJson = flags.includes("--json");
+    if (parsed.error) hubFail(parsed.error, 2, asJson);
+    if (parsed.pos.length !== 2) hubFail("usage: tracon hub move <id> <lane> [--json]", 2, asJson);
+    const [id, lane] = parsed.pos;
+    if (!String(id).trim()) hubFail("id is required", 2, asJson);
+    const where = laneFile(lane);
+    if (!where) hubFail(`unknown lane "${lane}"`, 2, asJson);
+    const dir = st.hubDir();
+    if (!dir) hubFail("No hub yet. Run: tracon hub init [folder]", 3, asJson);
+    const existing = readHub(dir).items.find((i) => i.id === id);
+    if (existing?.done || (!existing && hub.logIds(dir).includes(id))) hubFail(`item "${id}" is already done`, 4, asJson);
+    if (!existing) hubFail(`no item "${id}"`, 3, asJson);
+    try {
+      const item = hub.updateItem(dir, id, { lane: where.lane });
+      hubOk({ item }, `Moved ${item.id} to ${item.lane}`, asJson);
+    } catch (e) {
+      hubFail(e.message, 1, asJson);
     }
   }
 } else {
