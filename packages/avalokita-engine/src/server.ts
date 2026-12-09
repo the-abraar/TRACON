@@ -7,11 +7,11 @@ import { WebSocketServer } from "ws";
 import { Airspace } from "./airspace.ts";
 import { idleSeconds, isAway } from "./away.ts";
 import { decisionKind, Decisions, type HookInput } from "./decisions.ts";
-import { isAnswerableDecision, readHub, readHubSnapshot } from "./hub.ts";
+import { readHubSnapshot, validateHubAnswer } from "./hub.ts";
 import { parseSubscription, Pusher } from "./push.ts";
 import { State } from "./state.ts";
 import { watchDirs, watchHubDir } from "./tailers/tailer.ts";
-import type { Answer, AwayMode, HubAnswer, Snapshot } from "./types.ts";
+import type { Answer, AwayMode, Snapshot } from "./types.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -241,21 +241,22 @@ export async function startEngine(opts: EngineOptions = {}) {
       return json(res, r === "ok" ? 200 : r === "gone" ? 409 : 400, { result: r });
     }
     if (path === "/api/hub/answer") {
-      const dir = currentHubDir();
-      if (!dir) return hubJson(404, { error: "no hub configured" });
       if (!body || typeof body !== "object" || Array.isArray(body)) return hubJson(400, { error: "bad body" });
-      const id = typeof body.id === "string" ? body.id.trim() : "";
-      const answer = typeof body.answer === "string" ? body.answer.trim() : "";
-      if (!id || !answer || answer.length > 4000) return hubJson(400, { error: "id and non-empty answer (max 4000 chars) are required" });
-      const item = readHub(dir).items.find((i) => i.id === id && isAnswerableDecision(i));
-      if (!item) return hubJson(404, { error: "unknown or non-decision hub item" });
-      if (state.hubAnswers().some((a) => a.id === id)) return hubJson(409, { error: "already answered" });
-      const rawDevice = typeof body.device === "string" ? body.device.replace(/[\r\n\t]+/g, " ").trim().slice(0, 64) : "";
-      const device = rawDevice || (remote ? "device" : "local");
-      const entry: HubAnswer = { id, answer, time: new Date().toISOString(), device };
-      state.appendHubAnswer(entry);
+      const result = validateHubAnswer({
+        dir: currentHubDir(),
+        answers: state.hubAnswers(),
+        id: body.id,
+        answer: body.answer,
+        device: body.device,
+        defaultDevice: remote ? "device" : "local",
+      });
+      if (!result.ok) {
+        const status = result.code === "bad_input" ? 400 : result.code === "already_answered" ? 409 : 404;
+        return hubJson(status, { error: result.error });
+      }
+      state.appendHubAnswer(result.entry);
       refresh();
-      return hubJson(200, { ok: true, entry });
+      return hubJson(200, { ok: true, entry: result.entry });
     }
     if (path === "/api/away") {
       if (!MODES.has(body?.mode)) return json(res, 400, { error: "mode must be auto, on or off" });

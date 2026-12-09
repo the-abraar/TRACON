@@ -623,3 +623,58 @@ test("CLI: tracon hub add|move|done flag parsing, --json, and deterministic exit
   assert.equal(run(["hub", "move", "ship-auth"]).status, 2);
   assert.equal(run(["hub", "move", "ship-auth", "NoLane"]).status, 2);
 });
+
+test("CLI: tracon hub answer validates decisions, writes hub-answers.jsonl via State, and returns deterministic exit codes", () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-ans-home");
+  const hub = join(tmp, "cli-ans-hub");
+  const stateDir = join(tmp, "cli-ans-state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  initHub(hub, git);
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+
+  addItem(hub, { lane: "Decisions", id: "pick-cache", title: "Pick cache", project: "app" });
+  addItem(hub, { lane: "Setup", id: "dns-setup", title: "Point DNS", project: "app" });
+  addItem(hub, { lane: "Ready", id: "write-tests", title: "Write tests", project: "app" });
+
+  const envWithHub = { ...process.env, HOME: home, TRACON_STATE: stateDir, TRACON_HUB: hub };
+  const run = (args, customEnv = envWithHub) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: customEnv });
+
+  // Exit 2: bad usage / empty / > 4000 chars
+  assert.equal(run(["hub", "answer"]).status, 2);
+  assert.equal(run(["hub", "answer", "pick-cache"]).status, 2);
+  assert.equal(run(["hub", "answer", "pick-cache", "   "]).status, 2);
+  assert.equal(run(["hub", "answer", "pick-cache", "a".repeat(4001)]).status, 2);
+
+  // Exit 3: no hub or missing item id
+  const noHubEnv = { ...process.env, HOME: home, TRACON_STATE: join(tmp, "cli-ans-nohub") };
+  delete noHubEnv.TRACON_HUB;
+  assert.equal(run(["hub", "answer", "pick-cache", "Redis"], noHubEnv).status, 3);
+  assert.equal(run(["hub", "answer", "unknown-id", "Redis"]).status, 3);
+
+  // Exit 4: wrong state (not an open Decision)
+  assert.equal(run(["hub", "answer", "dns-setup", "Done"]).status, 4);
+  assert.equal(run(["hub", "answer", "write-tests", "Go"]).status, 4);
+
+  // Exit 0: valid answer with --device and --json
+  const res = run(["hub", "answer", "--json", "pick-cache", "Use Redis", "--device", "mac-cli"]);
+  assert.equal(res.status, 0, res.stderr);
+  const body = JSON.parse(res.stdout);
+  assert.equal(body.ok, true);
+  assert.equal(body.entry.id, "pick-cache");
+  assert.equal(body.entry.answer, "Use Redis");
+  assert.equal(body.entry.device, "mac-cli");
+  const written = readFileSync(join(stateDir, "hub-answers.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(written.length, 1);
+  assert.equal(written[0].id, "pick-cache");
+
+  // Exit 4: already answered
+  assert.equal(run(["hub", "answer", "pick-cache", "Memcached"]).status, 4);
+
+  // Default device is "cli" when --device is omitted
+  addItem(hub, { lane: "Decisions", id: "pick-license", title: "Pick license" });
+  const def = run(["hub", "answer", "pick-license", "Apache-2.0", "--json"]);
+  assert.equal(def.status, 0, def.stderr);
+  assert.equal(JSON.parse(def.stdout).entry.device, "cli");
+});

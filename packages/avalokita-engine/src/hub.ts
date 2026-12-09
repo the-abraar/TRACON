@@ -256,6 +256,41 @@ export function parseHubAnswers(raw: string): HubAnswer[] {
 /** Only open owner items in the Decisions lane accept queued answers from the UI. */
 export const isAnswerableDecision = (item: HubItem): boolean => !item.done && item.file === "owner" && item.lane === "Decisions";
 
+export type HubAnswerErrorCode = "no_hub" | "bad_input" | "not_found" | "not_decision" | "already_answered";
+
+export type HubAnswerValidation =
+  | { ok: true; entry: HubAnswer; item: HubItem }
+  | { ok: false; code: HubAnswerErrorCode; error: string };
+
+/** Validates a queued decision answer against hub config, open Decisions items, and existing answers. */
+export function validateHubAnswer(opts: {
+  dir: string | undefined;
+  items?: HubItem[];
+  answers: HubAnswer[];
+  id: unknown;
+  answer: unknown;
+  device?: unknown;
+  defaultDevice?: string;
+  now?: Date;
+}): HubAnswerValidation {
+  if (!opts.dir) return { ok: false, code: "no_hub", error: "no hub configured" };
+  const id = typeof opts.id === "string" ? opts.id.trim() : "";
+  const answer = typeof opts.answer === "string" ? opts.answer.trim() : "";
+  if (!id || !answer || answer.length > 4000) {
+    return { ok: false, code: "bad_input", error: "id and non-empty answer (max 4000 chars) are required" };
+  }
+  const items = opts.items ?? readHub(opts.dir).items;
+  const matched = items.filter((i) => i.id === id);
+  if (!matched.length) return { ok: false, code: "not_found", error: "unknown hub item" };
+  const item = matched.find(isAnswerableDecision);
+  if (!item) return { ok: false, code: "not_decision", error: "hub item is not an open decision" };
+  if (opts.answers.some((a) => a.id === id)) return { ok: false, code: "already_answered", error: "already answered" };
+  const sanitizeDevice = (v: unknown) => (typeof v === "string" ? v.replace(/[\r\n\t]+/g, " ").trim().slice(0, 64) : "");
+  const device = sanitizeDevice(opts.device) || sanitizeDevice(opts.defaultDevice) || "local";
+  const entry: HubAnswer = { id, answer, time: (opts.now ?? new Date()).toISOString(), device };
+  return { ok: true, entry, item };
+}
+
 /** First queued answer per open owner Decision item (optionally scoped to one project or items without a project). */
 export function filterOpenAnswers(items: HubItem[], answers: HubAnswer[], project?: string): HubAnswer[] {
   const open = new Set(

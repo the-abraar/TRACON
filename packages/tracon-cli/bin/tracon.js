@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|add|done|move|sync --due [--dry-run] | mcp
+// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|add|done|move|answer|sync --due [--dry-run] | mcp
 // (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
@@ -11,7 +11,7 @@ import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]|done <id> [--note N] [--json]|move <id> <lane> [--json]|sync --due [--dry-run] | mcp";
+const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]|done <id> [--note N] [--json]|move <id> <lane> [--json]|answer <id> <text> [--device D] [--json]|sync --due [--dry-run] | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -242,7 +242,7 @@ if (cmd === "hook") {
     dryRun: syncFlags.includes("--dry-run"),
   });
   if (res.errors.length) process.exit(1);
-} else if (cmd === "hub" && ["init", "register", "list", "add", "done", "move"].includes(flags[0])) {
+} else if (cmd === "hub" && ["init", "register", "list", "add", "done", "move", "answer"].includes(flags[0])) {
   const parseHubArgs = (args, { valueFlags = [], boolFlags = [] } = {}) => {
     const valueSet = new Set(valueFlags);
     const boolSet = new Set(boolFlags);
@@ -296,7 +296,7 @@ if (cmd === "hook") {
   const sub = flags[0];
   const st = await state();
   const hub = await import("../src/hub.js");
-  const { ID, laneFile, readHub } = await import("../../avalokita-engine/src/hub.ts");
+  const { ID, laneFile, readHub, validateHubAnswer } = await import("../../avalokita-engine/src/hub.ts");
   if (sub === "init") {
     const parsed = parseHubArgs(flags.slice(1));
     if (parsed.error) hubFail(parsed.error, 2);
@@ -411,6 +411,26 @@ if (cmd === "hook") {
     } catch (e) {
       hubFail(e.message, 1, asJson);
     }
+  } else if (sub === "answer") {
+    const parsed = parseHubArgs(flags.slice(1), { valueFlags: ["--device"], boolFlags: ["--json"] });
+    const asJson = flags.includes("--json");
+    if (parsed.error) hubFail(parsed.error, 2, asJson);
+    if (parsed.pos.length !== 2) hubFail("usage: tracon hub answer <id> <text> [--device D] [--json]", 2, asJson);
+    const [id, answer] = parsed.pos;
+    const result = validateHubAnswer({
+      dir: st.hubDir(),
+      answers: st.hubAnswers(),
+      id,
+      answer,
+      device: parsed.opts["--device"],
+      defaultDevice: "cli",
+    });
+    if (!result.ok) {
+      const exitCode = result.code === "bad_input" ? 2 : result.code === "no_hub" || result.code === "not_found" ? 3 : 4;
+      hubFail(result.error, exitCode, asJson);
+    }
+    st.appendHubAnswer(result.entry);
+    hubOk({ entry: result.entry }, `Queued answer for ${result.entry.id} (${result.entry.device}): ${result.entry.answer}`, asJson);
   }
 } else {
   console.error(USAGE);
