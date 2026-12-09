@@ -220,11 +220,11 @@ function LaneBlock({ title, items, today }: { title: string; items: HubItem[]; t
 }
 
 /** Shared owner/agent hub view: projects, dynamic Urgent lane, merged Live + Queued Decisions, and workflow lanes. */
-export function HubView({ hub, decisions, focus, today }: { hub?: HubSnapshot; decisions: Decision[]; focus?: string; today?: string }) {
+export function HubView({ hub, decisions, focus, today, away = true, now }: { hub?: HubSnapshot; decisions: Decision[]; focus?: string; today?: string; away?: boolean; now?: number }) {
   if (!hub?.dir) {
     return (
       <div className="grid gap-4">
-        <DecisionInbox decisions={decisions} focus={focus} />
+        <DecisionInbox decisions={decisions} focus={focus} away={away} now={now} />
         <section aria-label="Hub unconfigured" className="mt-12 rounded-lg border border-slate-800 bg-slate-900/70 p-6 text-center font-mono">
           <p className="text-sm text-slate-300">
             No hub configured yet. Run <code className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">tracon hub init</code> to create one.
@@ -268,7 +268,7 @@ export function HubView({ hub, decisions, focus, today }: { hub?: HubSnapshot; d
         ) : (
           <div className="grid min-w-0 gap-3">
             {decisions.map((d) => (
-              <DecisionCard key={d.id} d={d} focused={d.id === focus} sourceBadge="LIVE · HELD PROMPT" />
+              <DecisionCard key={d.id} d={d} focused={d.id === focus} sourceBadge="LIVE · HELD PROMPT" away={away} now={now} />
             ))}
             {lanes.decisions.map((item) => (
               <QueuedDecisionCard key={item.id} item={item} queued={answerById.get(item.id)} today={day} />

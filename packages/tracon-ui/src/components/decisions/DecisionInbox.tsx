@@ -1,6 +1,6 @@
 import { Check, ClipboardList, KeyRound, MessageCircleQuestion, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Answer, Decision } from "../../../../avalokita-engine/src/types.ts";
+import { HOLD_MAX_MS, type Answer, type Decision } from "../../../../avalokita-engine/src/types.ts";
 import { post } from "../../lib/remote.ts";
 import { permissionBody, permissionDiff, permissionExtras, permissionTarget, questionAnswer, questionsOf } from "./answer.ts";
 
@@ -10,28 +10,34 @@ const KIND: Record<Decision["kind"], { label: string; icon: LucideIcon }> = {
   permission: { label: "PERMISSION", icon: KeyRound },
 };
 
-const since = (ms: number) => {
-  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+const since = (ms: number, now = Date.now()) => {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`;
 };
+
+const autoReleaseMins = (createdAt: number, now = Date.now()) =>
+  Math.max(0, Math.round((HOLD_MAX_MS - (now - createdAt)) / 60_000));
+
+const waitReason = (kind: Decision["kind"], away: boolean) =>
+  kind === "permission" ? "phone answer or terminal" : away ? "phone answer" : "handing back to terminal";
 
 const btn = "rounded border px-3 py-2 font-mono text-xs disabled:opacity-40 min-h-11";
 const input = "w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 font-mono text-xs text-slate-200 placeholder:text-slate-600 focus:border-amber-400 focus:outline-none";
 
 /** Prompts held open by Claude Code hooks, answerable from any paired device. Answered cards vanish with the next snapshot. */
-export function DecisionInbox({ decisions, focus }: { decisions: Decision[]; focus?: string }) {
+export function DecisionInbox({ decisions, focus, away = true, now }: { decisions: Decision[]; focus?: string; away?: boolean; now?: number }) {
   if (!decisions.length) return null;
   return (
     <section aria-label="Held decisions" className="mb-4 grid gap-3">
       <h2 className="font-mono text-xs tracking-widest text-amber-300">HELD DECISIONS · {decisions.length}</h2>
       {decisions.map((d) => (
-        <DecisionCard key={d.id} d={d} focused={d.id === focus} />
+        <DecisionCard key={d.id} d={d} focused={d.id === focus} away={away} now={now} />
       ))}
     </section>
   );
 }
 
-export function DecisionCard({ d, focused, sourceBadge }: { d: Decision; focused: boolean; sourceBadge?: string }) {
+export function DecisionCard({ d, focused, sourceBadge, away = true, now }: { d: Decision; focused: boolean; sourceBadge?: string; away?: boolean; now?: number }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const ref = useRef<HTMLElement>(null);
@@ -65,7 +71,10 @@ export function DecisionCard({ d, focused, sourceBadge }: { d: Decision; focused
             )}
           </div>
           <div className="mt-0.5 truncate font-mono text-xs text-slate-500" title={d.cwd}>
-            {d.cwd.split("/").slice(-2).join("/") || "unknown cwd"} · waiting {since(d.createdAt)}
+            {d.cwd.split("/").slice(-2).join("/") || "unknown cwd"} · waiting {since(d.createdAt, now)}
+          </div>
+          <div className="mt-0.5 font-mono text-[11px] text-amber-200/80">
+            waiting on {waitReason(d.kind, away)} · auto-release in {autoReleaseMins(d.createdAt, now)}m
           </div>
         </div>
       </div>
