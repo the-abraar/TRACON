@@ -7,10 +7,10 @@ import webpush, { type PushSubscription } from "web-push";
 
 /**
  * TRACON's own files under ~/.config/tracon (TRACON_STATE overrides): the device token, the local secret, the web-push
- * keys, the subscribed devices and the hooks' socket (engine.sock). The only engine module that writes, and only these
+ * keys, the subscribed devices, where the hub lives (hub.json) and the hooks' socket (engine.sock). The only engine module that writes, and only these
  * names in that directory (scripts/check.sh).
  */
-type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json";
+type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json" | "hub.json";
 
 /** Constant-time comparison; nothing on disk = nothing is authorized. */
 function same(given: string | undefined, want: string | undefined): boolean {
@@ -54,6 +54,21 @@ export class State {
 
   setHiddenAccounts(hidden: string[]): void {
     this.write("accounts.json", JSON.stringify({ hidden }));
+  }
+
+  /** The hub folder (`tracon hub init`); TRACON_HUB overrides. Undefined until one is set up. */
+  hubDir(): string | undefined {
+    if (process.env.TRACON_HUB) return process.env.TRACON_HUB;
+    try {
+      const dir = JSON.parse(this.read("hub.json") ?? "{}").dir;
+      return typeof dir === "string" && dir ? dir : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  setHubDir(dir: string): void {
+    this.write("hub.json", JSON.stringify({ dir }));
   }
 
   token(): string | undefined {

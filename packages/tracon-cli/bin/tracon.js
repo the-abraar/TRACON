@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]
-// (and `tracon hook pre-tool-use|permission-request`, which the installed Claude Code hooks run)
+// tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list | mcp
+// (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run]";
+const USAGE = "usage: tracon [tui] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -60,6 +60,21 @@ function tailscale(...args) {
   return undefined;
 }
 
+/** Runs git in a repo; undefined on any failure. GIT_OPTIONAL_LOCKS=0: reading must not refresh (write) a repo's index. */
+const git = (repo, ...args) => {
+  try {
+    return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  } catch {
+    return undefined;
+  }
+};
+const stdinText = async () => {
+  let body = "";
+  process.stdin.setEncoding("utf8"); // a multi-byte character split across chunks must not turn into U+FFFD
+  for await (const c of process.stdin) body += c;
+  return body;
+};
+
 // A stray error must not take the engine down with held prompts: log it and keep serving (held prompts time out on their own).
 for (const ev of ["uncaughtException", "unhandledRejection"]) process.on(ev, (e) => console.error(`tracon: ${ev}:`, e));
 
@@ -70,9 +85,7 @@ if (cmd === "hook") {
   try {
     // an event this build doesn't know (settings written by another version) must fail open too: exit 2 would block the tool
     if (!["pre-tool-use", "permission-request"].includes(flags[0])) throw new Error(`unknown hook event ${flags[0]}`);
-    let body = "";
-    process.stdin.setEncoding("utf8"); // a multi-byte character split across chunks must not turn into U+FFFD
-    for await (const c of process.stdin) body += c;
+    const body = await stdinText();
     const st = await state();
     const secret = readFileSync(join(st.dir, "secret"), "utf8").trim();
     out = await sendHook(st.sock, secret, flags[0], body);
@@ -116,14 +129,6 @@ if (cmd === "hook") {
   const opt = (name) => flags.flatMap((f, i) => (f === name && flags[i + 1] ? [flags[i + 1]] : []));
   const days = Number(opt("--days")[0] ?? 7);
   if (!(days > 0)) (console.error(USAGE), process.exit(2));
-  const git = (repo, ...args) => {
-    try {
-      // GIT_OPTIONAL_LOCKS=0: reading must not refresh (write) a repo's index
-      return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-    } catch {
-      return undefined;
-    }
-  };
   const logFile = opt("--log").map((f) => resolve(f))[0];
   for (const l of weekly({ home: homedir(), days, env: process.env, logFile, skip: opt("--skip").map((f) => resolve(f)), git })) console.log(l);
 } else if (cmd === "away" && ["auto", "on", "off"].includes(flags[0])) {
@@ -200,6 +205,51 @@ if (cmd === "hook") {
       for (let i = 0; !dry && ok === undefined && i < 5; i++) await new Promise((r) => setTimeout(r, 1000)), (ok = launchctl("bootstrap", domain, file));
       if (!dry && ok === undefined) (console.error(`launchctl bootstrap failed. Try: launchctl bootstrap ${domain} ${file}`), process.exit(1));
       if (!dry) console.log(`Installed ${file}: the engine starts at login and restarts if it dies. Log: ${logPath(homedir())}. Check: tracon service status`);
+    }
+  }
+} else if (cmd === "mcp") {
+  const st = await state();
+  const dir = () => st.hubDir() ?? (() => { throw new Error("No hub yet. Run /tracon-setup in Claude Code, or: tracon hub init"); })();
+  await (await import("../src/mcp.js")).serve(process.stdin, process.stdout, { dir, git });
+} else if (cmd === "hub" && ["capture", "nudge"].includes(flags[0])) {
+  // Run by the plugin's SessionEnd / SessionStart hooks: whatever goes wrong, exit 0 and leave the session alone.
+  try {
+    const dir = (await state()).hubDir();
+    const input = JSON.parse(await stdinText());
+    const hub = await import("../src/hub.js");
+    if (dir && flags[0] === "capture") hub.capture(dir, input, git);
+    if (dir && flags[0] === "nudge" && typeof input.cwd === "string") process.stdout.write(hub.nudge(dir, input.cwd));
+  } catch {
+    /* no hub, bad input or a read-only disk: nothing to record */
+  }
+} else if (cmd === "hub" && ["init", "register", "list"].includes(flags[0])) {
+  const st = await state();
+  const hub = await import("../src/hub.js");
+  const opt = (name) => flags.find((f, i) => flags[i - 1] === name);
+  const pos = flags.slice(1).filter((f, i, a) => !f.startsWith("--") && !(a[i - 1] ?? "").startsWith("--"));
+  if (flags[0] === "init") {
+    const dir = resolve(pos[0] ?? st.hubDir() ?? join(homedir(), "tracon-hub"));
+    const made = hub.initHub(dir, git);
+    st.setHubDir(dir);
+    console.log(`Hub: ${dir}${made.length ? ` (made ${made.join(", ")})` : " (files already there, left alone)"}`);
+  } else {
+    const dir = st.hubDir();
+    if (!dir) (console.error("No hub yet. Run: tracon hub init [folder]"), process.exit(1));
+    if (flags[0] === "register") {
+      try {
+        const p = hub.register(dir, pos[0] ?? process.cwd(), { name: opt("--name"), cadence: opt("--cadence") });
+        console.log(`Registered ${p.name} (${p.path}), sync: ${p.cadence}`);
+      } catch (e) {
+        (console.error(`tracon: ${e.message}`), process.exit(1));
+      }
+    } else {
+      const { readHub } = await import("../../avalokita-engine/src/hub.ts");
+      const { items } = readHub(dir);
+      for (const lane of [...new Set(items.map((i) => i.lane))]) {
+        console.log(`\n${lane}`);
+        for (const i of items.filter((x) => x.lane === lane && !x.done)) console.log(`  ${i.urgent ? "!" : " "} ${i.id}  ${i.title}${i.project ? `  (${i.project}${i.due ? `, due ${i.due}` : ""})` : ""}`);
+      }
+      if (!items.length) console.log(`No open items in ${dir}`);
     }
   }
 } else {

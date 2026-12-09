@@ -1,0 +1,172 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * The hub: a folder of plain markdown lists that people and agents share (OWNER_WORKS.md, AGENT_WORKS.md, LOG.md),
+ * plus projects.json (registered projects) and inbox.jsonl (what the SessionEnd hook captured). Each lane is a `## `
+ * heading; each item is one line:
+ *
+ *   - [ ] `id` **Title** (project, due 2026-12-20, urgent): detail
+ *
+ * Everything here is pure text in, text out, or a read: the engine never writes (scripts/check.sh). The CLI writes.
+ */
+
+export type HubFile = "owner" | "agent";
+export const FILES: Record<HubFile, string> = { owner: "OWNER_WORKS.md", agent: "AGENT_WORKS.md" };
+export const LANES: Record<HubFile, readonly string[]> = {
+  owner: ["Urgent", "Decisions", "Setup", "Review"],
+  agent: ["Ready", "Needs go", "Together", "Waiting on owner"],
+};
+export const CADENCES = ["manual", "exit", "daily", "weekly"] as const;
+
+export interface HubItem {
+  id: string;
+  title: string;
+  done: boolean;
+  lane: string;
+  file: HubFile;
+  project?: string;
+  due?: string;
+  urgent: boolean;
+  detail?: string;
+}
+
+export interface HubProject {
+  name: string;
+  path: string;
+  cadence: (typeof CADENCES)[number];
+  lastSync?: string;
+  lastHead?: string;
+}
+
+const ITEM = /^- \[( |x|X)\] `([^`]+)` \*\*(.+?)\*\*(?: \(([^)]*)\))?(?:: (.*))?$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+export const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
+
+/** The file a lane lives in, matched case-insensitively; undefined for a lane that doesn't exist. */
+export function laneFile(lane: string): { file: HubFile; lane: string } | undefined {
+  for (const file of ["owner", "agent"] as const) {
+    const hit = LANES[file].find((l) => l.toLowerCase() === lane.trim().toLowerCase());
+    if (hit) return { file, lane: hit };
+  }
+  return undefined;
+}
+
+export function parseItem(line: string, lane: string, file: HubFile): HubItem | undefined {
+  const m = ITEM.exec(line.trimEnd());
+  if (!m) return undefined;
+  const meta = (m[4] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const due = meta.find((s) => s.startsWith("due ") && DATE.test(s.slice(4)))?.slice(4);
+  const project = meta.find((s) => s !== "urgent" && !s.startsWith("due "));
+  return { id: m[2], title: m[3], done: m[1] !== " ", lane, file, project, due, urgent: meta.includes("urgent"), detail: m[5] || undefined };
+}
+
+/** One line per item; strips what would break the format (newlines, `**`, parens and commas in metadata). */
+export function formatItem(it: Omit<HubItem, "lane" | "file">): string {
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  const meta = [it.project && flat(it.project).replace(/[(),]/g, ""), it.due && DATE.test(it.due) && `due ${it.due}`, it.urgent && "urgent"].filter(Boolean);
+  const title = flat(it.title).replace(/\*\*/g, "").replace(/`/g, "'");
+  const detail = it.detail && flat(it.detail);
+  return `- [${it.done ? "x" : " "}] \`${it.id}\` **${title}**${meta.length ? ` (${meta.join(", ")})` : ""}${detail ? `: ${detail}` : ""}`;
+}
+
+/** Items of one list with their line numbers; a line under no known lane heading is not an item. */
+export function parseList(md: string, file: HubFile): (HubItem & { line: number })[] {
+  const out: (HubItem & { line: number })[] = [];
+  let lane: string | undefined;
+  md.split("\n").forEach((line, i) => {
+    if (line.startsWith("## ")) lane = LANES[file].find((l) => l.toLowerCase() === line.slice(3).trim().toLowerCase());
+    else if (lane) {
+      const it = parseItem(line, lane, file);
+      if (it) out.push({ ...it, line: i });
+    }
+  });
+  return out;
+}
+
+/** Inserts a line at the end of a lane's section (after its last non-blank line), adding the heading if missing. */
+export function insertInLane(md: string, lane: string, line: string): string {
+  const lines = md.split("\n");
+  const head = lines.findIndex((l) => l.startsWith("## ") && l.slice(3).trim().toLowerCase() === lane.toLowerCase());
+  if (head < 0) return `${md.replace(/\n*$/, "")}\n\n## ${lane}\n\n${line}\n`;
+  let end = lines.findIndex((l, i) => i > head && l.startsWith("## "));
+  if (end < 0) end = lines.length;
+  let at = end;
+  while (at > head + 1 && !lines[at - 1].trim()) at--;
+  if (at === head + 1) lines.splice(at, 0, "", line);
+  else lines.splice(at, 0, line);
+  return lines.join("\n");
+}
+
+/** LOG.md: entries under one `## YYYY-MM-DD` heading per day, newest day first. */
+export function addLogEntry(md: string, day: string, line: string): string {
+  const lines = md.split("\n");
+  const today = lines.findIndex((l) => l.trim() === `## ${day}`);
+  if (today >= 0) {
+    lines.splice(lines[today + 1] === "" ? today + 2 : today + 1, 0, line); // newest entry of the day first
+    return lines.join("\n");
+  }
+  const first = lines.findIndex((l) => l.startsWith("## "));
+  const block = [`## ${day}`, "", line, ""];
+  if (first < 0) return `${md.replace(/\n*$/, "")}\n\n${block.join("\n")}`;
+  lines.splice(first, 0, ...block);
+  return lines.join("\n");
+}
+
+const read = (p: string): string | undefined => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
+export function readProjects(dir: string): HubProject[] {
+  try {
+    const list = JSON.parse(read(join(dir, "projects.json")) ?? "{}").projects;
+    return Array.isArray(list) ? list.filter((p) => p && typeof p.path === "string" && typeof p.name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The registered project a directory belongs to (the deepest one, if projects nest). */
+export function projectFor(projects: HubProject[], cwd: string): HubProject | undefined {
+  return projects
+    .filter((p) => cwd === p.path || cwd.startsWith(p.path.endsWith("/") ? p.path : p.path + "/"))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+}
+
+export interface InboxEvent {
+  time: string;
+  project: string;
+  session?: string;
+  cwd: string;
+  branch?: string;
+  head?: string;
+}
+
+/** Captured events for a project after its last sync; a corrupt line is skipped, not fatal. */
+export function pendingEvents(dir: string, project: HubProject): InboxEvent[] {
+  return (read(join(dir, "inbox.jsonl")) ?? "")
+    .split("\n")
+    .flatMap((l) => {
+      try {
+        return l.trim() ? [JSON.parse(l) as InboxEvent] : [];
+      } catch {
+        return [];
+      }
+    })
+    .filter((e) => e.project === project.name && (!project.lastSync || e.time > project.lastSync));
+}
+
+export interface Hub {
+  dir: string;
+  items: HubItem[];
+  projects: HubProject[];
+}
+
+export function readHub(dir: string): Hub {
+  const items = (["owner", "agent"] as const).flatMap((f) => parseList(read(join(dir, FILES[f])) ?? "", f).map(({ line, ...it }) => it));
+  return { dir, items, projects: readProjects(dir) };
+}

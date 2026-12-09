@@ -1,0 +1,106 @@
+// `tracon mcp`: the hub as an MCP server over stdio (newline-delimited JSON-RPC 2.0), so agents edit the lists
+// through tools that keep the format instead of hand-editing markdown.
+// shortcut: hand-written protocol (tools only, no resources/prompts/progress); move to the official SDK if it grows
+import { createInterface } from "node:readline";
+import { CADENCES, LANES, readHub } from "../../avalokita-engine/src/hub.ts";
+import { addItem, inbox, markSynced, register, updateItem } from "./hub.js";
+
+const LANE_LIST = [...LANES.owner, ...LANES.agent];
+const str = (description, extra = {}) => ({ type: "string", description, ...extra });
+const item = {
+  title: str("One line"),
+  project: str("Project name, as in projects.json"),
+  due: str("YYYY-MM-DD", { pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
+  urgent: { type: "boolean" },
+  detail: str("One line: why, or the next step"),
+};
+
+export const TOOLS = [
+  {
+    name: "hub_list",
+    description: "List open hub items, optionally for one lane or project. Owner lanes: Urgent, Decisions, Setup, Review. Agent lanes: Ready, Needs go, Together, Waiting on owner.",
+    inputSchema: { type: "object", properties: { lane: str("Lane name", { enum: LANE_LIST }), project: str("Project name") } },
+  },
+  {
+    name: "hub_add",
+    description: "Add an item to a lane. Owner lanes hold what only the person can do (decide, set up an account, review); agent lanes hold what agents can do.",
+    inputSchema: { type: "object", properties: { lane: str("Lane name", { enum: LANE_LIST }), id: str("Optional short id (a-z, 0-9, -)"), ...item }, required: ["lane", "title"] },
+  },
+  {
+    name: "hub_update",
+    description: "Change an item by id: move it to another lane, edit its fields, or set done=true to take it off its list and record it in LOG.md (with an optional note).",
+    inputSchema: { type: "object", properties: { id: str("Item id"), lane: str("Move to this lane", { enum: LANE_LIST }), done: { type: "boolean" }, note: str("One line for the log"), ...item }, required: ["id"] },
+  },
+  {
+    name: "hub_register",
+    description: "Register a project folder with the hub, or change its sync cadence (manual, exit, daily, weekly).",
+    inputSchema: { type: "object", properties: { path: str("Absolute folder path"), name: str("Short name; defaults to the folder name"), cadence: str("When to sync", { enum: [...CADENCES] }) }, required: ["path"] },
+  },
+  {
+    name: "hub_inbox",
+    description: "What happened in a project since its last sync: the sessions captured on exit and the commits (tags shown). Use it to update the lists, then call hub_mark_synced.",
+    inputSchema: { type: "object", properties: { project: str("Project name") }, required: ["project"] },
+  },
+  {
+    name: "hub_mark_synced",
+    description: "Record that a project's inbox has been worked into the lists. Call only after the lists are updated.",
+    inputSchema: { type: "object", properties: { project: str("Project name"), head: str("The commit the sync covered, from hub_inbox") }, required: ["project"] },
+  },
+];
+
+function call(name, a, { dir, git }) {
+  const hub = dir();
+  if (name === "hub_list") return readHub(hub).items.filter((i) => !i.done && (!a.lane || i.lane.toLowerCase() === a.lane.toLowerCase()) && (!a.project || i.project === a.project));
+  if (name === "hub_add") return addItem(hub, a);
+  if (name === "hub_update") {
+    const { id, ...patch } = a;
+    return updateItem(hub, id, patch);
+  }
+  if (name === "hub_register") return register(hub, a.path, a);
+  if (name === "hub_inbox") return inbox(hub, a.project, git);
+  if (name === "hub_mark_synced") return markSynced(hub, a.project, a.head);
+  throw new Error(`unknown tool ${name}`);
+}
+
+/** One JSON-RPC message in, the reply out (undefined for notifications). */
+export function handle(msg, ctx) {
+  const reply = (result) => (msg.id === undefined ? undefined : { jsonrpc: "2.0", id: msg.id, result });
+  switch (msg.method) {
+    case "initialize":
+      return reply({
+        protocolVersion: msg.params?.protocolVersion ?? "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "tracon-hub", version: "0.1.0" },
+        instructions: "The TRACON hub: shared markdown lists of owner work and agent work. Read with hub_list, change only through these tools.",
+      });
+    case "ping":
+      return reply({});
+    case "tools/list":
+      return reply({ tools: TOOLS });
+    case "tools/call":
+      try {
+        const out = call(msg.params?.name, msg.params?.arguments ?? {}, ctx);
+        return reply({ content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
+      } catch (e) {
+        return reply({ content: [{ type: "text", text: e.message }], isError: true });
+      }
+    default:
+      if (msg.id === undefined) return undefined; // notifications/initialized and friends
+      return { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `method not found: ${msg.method}` } };
+  }
+}
+
+export function serve(input, output, ctx) {
+  const rl = createInterface({ input });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    let out;
+    try {
+      out = handle(JSON.parse(line), ctx);
+    } catch {
+      out = { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } };
+    }
+    if (out) output.write(`${JSON.stringify(out)}\n`);
+  });
+  return new Promise((r) => rl.on("close", r));
+}
