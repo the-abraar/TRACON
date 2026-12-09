@@ -1,7 +1,9 @@
-// The hub's writes: the lists, LOG.md, projects.json and inbox.jsonl. The format and every read are in the engine's
-// hub.ts (the engine itself never writes). Used by `tracon hub ...`, the SessionEnd/SessionStart hooks and `tracon mcp`.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+// The hub's writes: the lists, LOG.md, projects.json, inbox.jsonl and scheduled syncs. The format and every read are in
+// the engine's hub.ts (the engine itself never writes). Used by `tracon hub ...`, SessionEnd/SessionStart hooks and `tracon mcp`.
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   addLogEntry, CADENCES, FILES, filterOpenAnswers, formatItem, ID, insertInLane, LANES, laneFile, parseHubAnswers, parseList, pendingEvents, projectFor, readHub, readProjects,
 } from "../../avalokita-engine/src/hub.ts";
@@ -10,6 +12,20 @@ const read = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "");
 // shortcut: write-then-rename stops torn files, not lost updates from two writers at once; add a lock file if that bites
 const save = (p, text) => (writeFileSync(`${p}.tmp`, text), renameSync(`${p}.tmp`, p));
 const day = (now = new Date()) => now.toISOString().slice(0, 10);
+const say = (stream, line) => (typeof stream === "function" ? stream(line) : stream.write(`${line}\n`));
+
+const defaultGit = (repo, ...args) => {
+  try {
+    return execFileSync("git", ["-C", repo, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 10000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    });
+  } catch {
+    return undefined;
+  }
+};
 
 const TEMPLATES = {
   "OWNER_WORKS.md": `# Owner works\n\nOnly what needs you: a decision, an account, money, a device or a person. Agents add items here and never tick them.\n\n${LANES.owner.map((l) => `## ${l}\n`).join("\n")}`,
@@ -159,4 +175,254 @@ export function inbox(dir, name, git, stateDir) {
     head: git(p.path, "rev-parse", "HEAD")?.trim(),
     answers,
   };
+}
+
+const INTERVAL_MS = { daily: 86_400_000, weekly: 7 * 86_400_000 };
+const STALE_LOCK_MS = 2000;
+const STALE_REAP_MS = 5000;
+export const MAX_LOCK_AGE_MS = 30 * 60_000;
+export const DEFAULT_SYNC_TIMEOUT_MS = 10 * 60_000;
+
+/** Tools allowed during headless `/tracon:sync`: TRACON hub MCP tools plus read-only git inspection. */
+export const SYNC_ALLOWED_TOOLS = [
+  "mcp__plugin_tracon_tracon__*",
+  "Bash(git status)",
+  "Bash(git status *)",
+  "Bash(git log)",
+  "Bash(git log *)",
+  "Bash(git show)",
+  "Bash(git show *)",
+  "Bash(git diff)",
+  "Bash(git diff *)",
+  "Bash(git tag)",
+  "Bash(git tag -l *)",
+  "Bash(git tag --list *)",
+  "Bash(git branch)",
+  "Bash(git branch --list *)",
+  "Bash(git branch --show-current)",
+  "Bash(git rev-parse *)",
+];
+
+/** Write/exec git flags and arbitrary file reads explicitly denied even under `--allowedTools` globs. */
+export const SYNC_DISALLOWED_TOOLS = [
+  "Bash(git *--output*)",
+  "Bash(git *--ext-diff*)",
+  "Bash(git *--no-index*)",
+  "Bash(git *-c *)",
+  "Bash(git *--git-dir*)",
+  "Bash(git *--work-tree*)",
+  "Bash(git *commit*)",
+  "Bash(git *push*)",
+];
+
+/** Exact `claude` CLI arguments for a headless, non-persisted `/tracon:sync` run. */
+export const claudeSyncArgs = (projectName) => [
+  "-p",
+  `/tracon:sync ${projectName}`,
+  "--no-session-persistence",
+  "--tools",
+  "Bash",
+  "--permission-mode",
+  "dontAsk",
+  "--allowedTools",
+  ...SYNC_ALLOWED_TOOLS,
+  "--disallowedTools",
+  ...SYNC_DISALLOWED_TOOLS,
+];
+
+/** Whether a registered project has a due scheduled sync under its cadence (`exit`, `daily`, `weekly`). */
+export function isDue(hubDir, project, git = defaultGit, stateDir, now = new Date()) {
+  if (!project?.path || !existsSync(project.path)) return false;
+  if (project.cadence === "exit") return pendingEvents(hubDir, project).length > 0;
+  const intervalMs = INTERVAL_MS[project.cadence];
+  if (!intervalMs) return false;
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const lastMs = project.lastSync ? Date.parse(project.lastSync) : NaN;
+  if (Number.isFinite(lastMs) && nowMs - lastMs < intervalMs) return false;
+  const box = inbox(hubDir, project.name, git, stateDir);
+  return box.events.length > 0 || box.commits.length > 0 || box.answers.length > 0;
+}
+
+const defaultIsAlive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+};
+
+/**
+ * Acquires an exclusive sync lock file via `wx`, clearing stale locks left by dead PIDs, aged locks (> `maxAgeMs`),
+ * or truncated files (> 2s old) behind an exclusive `.reap` guard. `release()` verifies payload ownership before removing.
+ */
+export function acquireSyncLock(lockPath, { now = new Date(), isAlive = defaultIsAlive, maxAgeMs = MAX_LOCK_AGE_MS } = {}) {
+  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const payload = `${JSON.stringify({ pid: process.pid, token: randomUUID(), startedAt: now.toISOString() })}\n`;
+  const writeLock = () => {
+    const fd = openSync(lockPath, "wx", 0o600);
+    try {
+      writeFileSync(fd, payload);
+    } finally {
+      closeSync(fd);
+    }
+    return {
+      release: () => {
+        try {
+          if (readFileSync(lockPath, "utf8") === payload) rmSync(lockPath, { force: true });
+        } catch (e) {
+          if (e?.code !== "ENOENT") throw e;
+        }
+      },
+    };
+  };
+  const isStale = () => {
+    let raw;
+    try {
+      raw = readFileSync(lockPath, "utf8");
+    } catch (e) {
+      return e?.code === "ENOENT";
+    }
+    try {
+      const data = JSON.parse(raw);
+      if (Number.isInteger(data?.pid) && data.pid > 0) {
+        if (!isAlive(data.pid)) return true;
+        const startedMs = Date.parse(data.startedAt);
+        return Number.isFinite(startedMs) && nowMs - startedMs >= maxAgeMs;
+      }
+    } catch {
+      /* guard against racing a newly created file before its JSON payload is flushed */
+    }
+    try {
+      return Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS;
+    } catch (e) {
+      return e?.code === "ENOENT";
+    }
+  };
+  const acquireReapGuard = () => {
+    const reapPath = `${lockPath}.reap`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(reapPath, "wx", 0o600);
+        closeSync(fd);
+        return () => rmSync(reapPath, { force: true });
+      } catch (e) {
+        if (e?.code !== "EEXIST") throw e;
+        try {
+          if (attempt === 0 && Date.now() - statSync(reapPath).mtimeMs > STALE_REAP_MS) {
+            rmSync(reapPath, { force: true });
+            continue;
+          }
+        } catch (e2) {
+          if (e2?.code === "ENOENT") continue;
+        }
+        return undefined;
+      }
+    }
+    return undefined;
+  };
+  try {
+    return writeLock();
+  } catch (e) {
+    if (e?.code !== "EEXIST") throw e;
+    if (!isStale()) return undefined;
+    const releaseReap = acquireReapGuard();
+    if (!releaseReap) return undefined;
+    try {
+      if (!isStale()) return undefined;
+      rmSync(lockPath, { force: true });
+      try {
+        return writeLock();
+      } catch (e2) {
+        if (e2?.code === "EEXIST") return undefined;
+        throw e2;
+      }
+    } finally {
+      releaseReap();
+    }
+  }
+}
+
+function claudeError(claudeFn, args, opts) {
+  let res;
+  try {
+    res = claudeFn(args, opts);
+  } catch (e) {
+    return e?.code === "ENOENT" ? "claude CLI not found on PATH" : e?.stderr?.trim() || e?.message || String(e);
+  }
+  if (!res || typeof res !== "object") return undefined;
+  if (res.error) {
+    if (res.error.code === "ENOENT") return "claude CLI not found on PATH";
+    if (res.error.code === "ETIMEDOUT") return `claude timed out after ${opts.timeoutMs} ms`;
+    return res.error.message || String(res.error);
+  }
+  if ("status" in res && res.status !== 0) {
+    const detail = [res.stderr?.trim(), res.stdout?.trim()].filter(Boolean).join(": ");
+    return `claude exited ${res.status ?? res.signal ?? "non-zero"}${detail ? `: ${detail}` : ""}`;
+  }
+  return undefined;
+}
+
+/** Runs headless `/tracon:sync` for every project whose cadence is due, guarded by `hub-sync.lock`. */
+export function syncDue({
+  hubDir,
+  stateDir,
+  git = defaultGit,
+  claude,
+  claudeBin = "claude",
+  env = process.env,
+  dryRun = false,
+  now = new Date(),
+  timeoutMs = DEFAULT_SYNC_TIMEOUT_MS,
+  maxAgeMs = MAX_LOCK_AGE_MS,
+  stdout = process.stdout,
+  stderr = process.stderr,
+  isAlive,
+} = {}) {
+  if (!hubDir || !existsSync(hubDir)) return { synced: [], skipped: [], locked: false, errors: [] };
+  const lockPath = stateDir ? join(stateDir, "hub-sync.lock") : undefined;
+  const lock = !dryRun && lockPath ? acquireSyncLock(lockPath, { now, isAlive, maxAgeMs }) : { release: () => {} };
+  if (!lock) {
+    say(stderr, `hub sync skipped: lock held (${lockPath})`);
+    return { synced: [], skipped: [], locked: true, errors: [] };
+  }
+
+  const runClaude = claude ?? ((args, opts) => spawnSync(claudeBin, args, { cwd: opts.cwd, env: opts.env, encoding: "utf8", timeout: opts.timeoutMs, stdio: ["ignore", "pipe", "pipe"] }));
+  const synced = [], skipped = [], errors = [];
+  try {
+    for (const p of readProjects(hubDir)) {
+      if (!isDue(hubDir, p, git, stateDir, now)) {
+        skipped.push(p.name);
+        continue;
+      }
+      const args = claudeSyncArgs(p.name);
+      if (dryRun) {
+        const shown = args.map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a)).join(" ");
+        say(stdout, `would run in ${p.path}: claude ${shown}`);
+        synced.push(p.name);
+        continue;
+      }
+      const childEnv = {
+        ...env,
+        GIT_OPTIONAL_LOCKS: "0",
+        TRACON_HUB_SYNCING: "1",
+        TRACON_HUB: hubDir,
+        ...(stateDir ? { TRACON_STATE: stateDir } : {}),
+      };
+      const err = claudeError(runClaude, args, { cwd: p.path, env: childEnv, timeoutMs });
+      if (err) {
+        errors.push({ project: p.name, error: err });
+        say(stderr, `hub sync (${p.name}): ${err}`);
+      } else {
+        const updated = readProjects(hubDir).find((x) => x.name === p.name);
+        synced.push(p.name);
+        say(stdout, updated?.lastSync !== p.lastSync ? `synced ${p.name}` : `finished ${p.name} (lastSync unchanged)`);
+      }
+    }
+    return { synced, skipped, locked: false, errors };
+  } finally {
+    lock.release();
+  }
 }
