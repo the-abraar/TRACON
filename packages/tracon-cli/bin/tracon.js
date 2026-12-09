@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
-import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
+import { alertLines, flightRow, HEAD, heldLines, hubStatusLines, row, summary, usesLine } from "../src/view.js";
 
 const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]|done <id> [--note N] [--json]|move <id> <lane> [--json]|answer <id> <text> [--device D] [--json]|sync --due [--dry-run] | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
@@ -38,15 +38,6 @@ const self = async () => {
   const PATH = process.env.PATH;
   return uiFiles ? [onPath("tracon", PATH, process.execPath)] : [onPath("node", PATH, process.execPath), fileURLToPath(import.meta.url)];
 };
-
-async function snapshot() {
-  try {
-    return await (await fetch(`${base}/api/flights`)).json();
-  } catch {
-    console.error(`No engine on :${port}. Run: tracon start`);
-    process.exit(1);
-  }
-}
 
 /** The tailscale CLI: on PATH, or inside the macOS app. */
 function tailscale(...args) {
@@ -115,11 +106,31 @@ if (cmd === "hook") {
   if (!(await fetch(`${base}/api/flights`).then(() => true, () => false))) await host();
   (await import("../src/tui.js")).runTui(base);
 } else if (cmd === "status") {
-  const { flights, decisions } = await snapshot();
-  console.log(summary(flights));
-  console.log(row(...HEAD));
-  for (const f of flights) for (const line of [flightRow(f), usesLine(f)]) if (line) console.log(line);
-  for (const line of [...alertLines(flights), ...heldLines(decisions)]) console.log(line);
+  let snap;
+  try {
+    const res = await fetch(`${base}/api/flights`);
+    if (res.ok) snap = await res.json();
+  } catch {
+    /* engine not running: fall back to hub snapshot if configured */
+  }
+  if (snap) {
+    const { flights, decisions, hub } = snap;
+    console.log(summary(flights));
+    console.log(row(...HEAD));
+    for (const f of flights) for (const line of [flightRow(f), usesLine(f)]) if (line) console.log(line);
+    for (const line of [...alertLines(flights), ...heldLines(decisions), ...hubStatusLines(hub)]) console.log(line);
+  } else {
+    const st = await state();
+    const hubDir = st.hubDir();
+    if (!hubDir) {
+      console.error(`No engine on :${port}. Run: tracon start`);
+      process.exit(1);
+    }
+    const { readHubSnapshot } = await import("../../avalokita-engine/src/hub.ts");
+    const hub = readHubSnapshot(hubDir, st.hubAnswers());
+    console.log(`Engine on :${port} is not running (showing hub only; run: tracon start)`);
+    for (const line of hubStatusLines(hub)) console.log(line);
+  }
 } else if (cmd === "doctor") {
   const { doctor } = await import("../src/doctor.js");
   const run = (bin, ...args) => {

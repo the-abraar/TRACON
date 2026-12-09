@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -677,4 +678,85 @@ test("CLI: tracon hub answer validates decisions, writes hub-answers.jsonl via S
   const def = run(["hub", "answer", "pick-license", "Apache-2.0", "--json"]);
   assert.equal(def.status, 0, def.stderr);
   assert.equal(JSON.parse(def.stdout).entry.device, "cli");
+});
+
+test("CLI: tracon status prints hub block with running engine, falls back when engine is down, and exits non-zero when neither exists", async () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-status-home");
+  const hub = join(tmp, "cli-status-hub");
+  const stateDir = join(tmp, "cli-status-state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  initHub(hub, git);
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+  addItem(hub, { lane: "Urgent", id: "fix-prod", title: "Fix prod", project: "api", due: "2026-12-10" });
+  addItem(hub, { lane: "Decisions", id: "pick-ci", title: "Pick CI", project: "api" });
+
+  // Answer one decision via CLI so fallback reads hub-answers.jsonl
+  const baseEnv = { ...process.env, HOME: home, TRACON_STATE: stateDir, TRACON_HUB: hub };
+  assert.equal(spawnSync(process.execPath, [cli, "hub", "answer", "pick-ci", "GitHub Actions"], { encoding: "utf8", env: baseEnv }).status, 0);
+
+  // Pick a guaranteed-free port so no real engine is listening
+  const probe = createServer();
+  await new Promise((ok) => probe.listen(0, "127.0.0.1", ok));
+  const unusedPort = probe.address().port;
+  await new Promise((ok) => probe.close(ok));
+
+  // 1) Engine down + hub configured -> exits 0 with note + hub block
+  const downWithHub = spawnSync(process.execPath, [cli, "status"], {
+    encoding: "utf8",
+    env: { ...baseEnv, TRACON_PORT: String(unusedPort) },
+  });
+  assert.equal(downWithHub.status, 0, downWithHub.stderr);
+  assert.match(downWithHub.stdout, /not running/);
+  assert.match(downWithHub.stdout, /OWNER: Urgent 1 \| Decisions 1 \| Setup 0 \| Review 0/);
+  assert.match(downWithHub.stdout, /! fix-prod\s+Fix prod \(api, due 2026-12-10\)/);
+  assert.match(downWithHub.stdout, /\? pick-ci\s+Pick CI \(api\)\s+\[answered: GitHub Actions\]/);
+
+  // 2) Engine down + no hub configured -> exits 1
+  const noHubEnv = { ...process.env, HOME: home, TRACON_STATE: join(tmp, "cli-status-nohub"), TRACON_PORT: String(unusedPort) };
+  delete noHubEnv.TRACON_HUB;
+  const downNoHub = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", env: noHubEnv });
+  assert.equal(downNoHub.status, 1);
+  assert.match(downNoHub.stderr, /No engine on/);
+
+  // 3) Engine running -> prints flights + hub block from Snapshot.hub
+  const mockSnap = {
+    flights: [{
+      flightCallsign: "CL-DEMO",
+      accountTier: "pro_20",
+      runtime: "claude-code",
+      cwd: "/tmp/api",
+      flightState: "cruising",
+      fuelMetrics: { totalTokens: 1200, burnRatePerMin: 10 },
+    }],
+    decisions: [],
+    hub: readHub(hub),
+  };
+  mockSnap.hub = { dir: hub, items: mockSnap.hub.items, projects: [], pending: {}, answers: [{ id: "pick-ci", answer: "GitHub Actions", time: "2026-12-09T10:00:00Z", device: "cli" }] };
+  const mockServer = createServer((req, res) => {
+    if (req.url === "/api/flights") res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(mockSnap));
+    else res.writeHead(404).end();
+  });
+  await new Promise((ok) => mockServer.listen(0, "127.0.0.1", ok));
+  try {
+    const live = await new Promise((ok, fail) => {
+      const child = spawn(process.execPath, [cli, "status"], {
+        env: { ...baseEnv, TRACON_PORT: String(mockServer.address().port) },
+      });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (c) => (stdout += c));
+      child.stderr.on("data", (c) => (stderr += c));
+      child.on("error", fail);
+      child.on("close", (status) => ok({ status, stdout, stderr }));
+    });
+    assert.equal(live.status, 0, live.stderr);
+    assert.match(live.stdout, /TRACON ATC \| FLIGHTS: 1/);
+    assert.match(live.stdout, /CL-DEMO/);
+    assert.match(live.stdout, /HUB: /);
+    assert.match(live.stdout, /! fix-prod/);
+    assert.match(live.stdout, /\? pick-ci.*\[answered: GitHub Actions\]/);
+  } finally {
+    mockServer.close();
+  }
 });

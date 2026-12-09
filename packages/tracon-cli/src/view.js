@@ -1,4 +1,6 @@
 // Plain-text rendering of an airspace snapshot, shared by `tracon status` and the TUI.
+import { AGENT_LANES, buildHubLanes, localDate, OWNER_LANES } from "../../avalokita-engine/src/hub.ts";
+
 export const SQ = { pro_20: "SQ-20", team_100: "SQ-100", max: "SQ-MAX", api_usage: "SQ-API", gemini: "SQ-AGY" };
 export const HEAD = ["SQUAWK", "CALLSIGN", "RUNTIME", "STATE", "CURRENT TOOL", "TOKENS (BURN/MIN) COST"];
 const WIDTHS = [8, 16, 12, 15, 26];
@@ -49,4 +51,78 @@ export function heldLines(decisions = [], now = Date.now()) {
 export function traceLine(n) {
   const secs = n.end ? `${((n.end - n.start) / 1000).toFixed(1)}s` : "running";
   return `${n.kind === "turn" ? "" : "  "}${clean(n.label)}  ${secs}${n.tokens ? `  ${k(n.tokens)} tok` : ""}`;
+}
+
+const hubItemMeta = (item) => [item.project, item.due ? `due ${item.due}` : undefined].filter(Boolean).join(", ");
+const urgentItemLine = (item) => {
+  const meta = hubItemMeta(item);
+  return clean(`  ! ${item.id}  ${item.title}${meta ? ` (${meta})` : ""}`);
+};
+const decisionItemLine = (item, answerById) => {
+  const meta = hubItemMeta(item);
+  const ans = answerById.get(item.id);
+  const state = ans ? `[answered: ${ans.answer}]` : "[pending]";
+  return clean(`  ? ${item.id}  ${item.title}${meta ? ` (${meta})` : ""}  ${state}`);
+};
+const hubCountLines = (lanes) => ({
+  owner: `OWNER: Urgent ${lanes.urgent.length} | Decisions ${lanes.decisions.length} | Setup ${lanes.owner.Setup.length} | Review ${lanes.owner.Review.length}`,
+  agent: `AGENT: Ready ${lanes.agent.Ready.length} | Needs go ${lanes.agent["Needs go"].length} | Together ${lanes.agent.Together.length} | Waiting on owner ${lanes.agent["Waiting on owner"].length}`,
+});
+
+/** Hub summary block for `tracon status`: lane open counts, Urgent items, and queued Decisions. */
+export function hubStatusLines(hub, today = localDate()) {
+  if (!hub?.dir) return [];
+  const lanes = buildHubLanes(hub.items ?? [], today);
+  const counts = hubCountLines(lanes);
+  const answerById = new Map((hub.answers ?? []).map((a) => [a.id, a]));
+  const lines = [clean(`HUB: ${hub.dir}`), counts.owner, counts.agent];
+  if (lanes.urgent.length) {
+    lines.push("URGENT:");
+    for (const item of lanes.urgent) lines.push(urgentItemLine(item));
+  }
+  if (lanes.decisions.length) {
+    lines.push("DECISIONS:");
+    for (const item of lanes.decisions) lines.push(decisionItemLine(item, answerById));
+  }
+  return lines;
+}
+
+/** Hub pane lines `{ t, c }` for `tracon tui`: counts, Urgent, Decisions, remaining lanes as space allows, and hint. */
+export function hubPaneLines(hub, { today = localDate(), maxLines = Infinity } = {}) {
+  if (maxLines <= 0) return [];
+  if (!hub?.dir) return [{ t: "HUB: not configured (run: tracon hub init)", c: "2" }].slice(0, maxLines);
+
+  const lanes = buildHubLanes(hub.items ?? [], today);
+  const counts = hubCountLines(lanes);
+  const answerById = new Map((hub.answers ?? []).map((a) => [a.id, a]));
+  const core = [{ t: clean(`HUB: ${hub.dir}`), c: "1" }, { t: counts.owner, c: "36" }, { t: counts.agent, c: "32" }];
+  if (lanes.urgent.length) {
+    core.push({ t: `URGENT (${lanes.urgent.length}):`, c: "1;33" });
+    for (const item of lanes.urgent) core.push({ t: urgentItemLine(item), c: "33" });
+  }
+  if (lanes.decisions.length) {
+    core.push({ t: `DECISIONS (${lanes.decisions.length}):`, c: "1;33" });
+    for (const item of lanes.decisions) core.push({ t: decisionItemLine(item, answerById), c: answerById.has(item.id) ? "32" : undefined });
+  }
+
+  const extra = [];
+  for (const [group, names] of [[lanes.owner, OWNER_LANES], [lanes.agent, AGENT_LANES]]) {
+    for (const lane of names) {
+      const list = group[lane];
+      if (!list.length) continue;
+      extra.push({ t: `${lane} (${list.length}):`, c: "1" });
+      for (const item of list) {
+        const meta = hubItemMeta(item);
+        extra.push({ t: clean(`  ${item.id}  ${item.title}${meta ? ` (${meta})` : ""}`) });
+      }
+    }
+  }
+
+  const hint = { t: 'Hint: tracon hub answer <id> "<text>"', c: "2" };
+  if (maxLines === Infinity) return [...core, ...extra, hint];
+  const out = core.slice(0, Math.max(0, maxLines - 1));
+  const room = Math.max(0, maxLines - 1 - out.length);
+  if (room > 0) out.push(...extra.slice(0, room));
+  if (out.length < maxLines) out.push(hint);
+  return out;
 }
