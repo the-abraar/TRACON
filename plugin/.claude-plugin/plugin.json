@@ -1,6 +1,6 @@
 {
   "name": "tracon",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Shared owner/agent work hub, SessionStart/SessionEnd capture hooks, MCP hub tools, and workflow skills for TRACON.",
   "author": {
     "name": "the-abraar"

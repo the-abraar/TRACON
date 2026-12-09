@@ -24,7 +24,7 @@
 
 ## ⬇️ Download (macOS, no Node or git needed)
 
-**[Download the latest beta (beta_0.2)](https://github.com/the-abraar/TRACON/releases/tag/beta_0.2)**: pick `tracon-macos-arm64.zip` for Apple Silicon (M1 and newer) or `tracon-macos-x64.zip` for Intel Macs. It is one self-contained file with the Flight Deck inside.
+**[Download the latest beta (beta_0.3)](https://github.com/the-abraar/TRACON/releases/tag/beta_0.3)**: pick `tracon-macos-arm64.zip` for Apple Silicon (M1 and newer) or `tracon-macos-x64.zip` for Intel Macs. It is one self-contained file with the Flight Deck inside.
 
 With [Homebrew](https://brew.sh) (no Gatekeeper warning, picks the right chip for you):
 
@@ -35,7 +35,7 @@ brew install the-abraar/tap/tracon && tracon
 Without Homebrew, in Terminal (downloads, unzips and runs it):
 
 ```bash
-curl -L "https://github.com/the-abraar/TRACON/releases/download/beta_0.2/tracon-macos-$(uname -m | sed s/x86_64/x64/).zip" -o tracon.zip && unzip -o tracon.zip && ./tracon
+curl -L "https://github.com/the-abraar/TRACON/releases/download/beta_0.3/tracon-macos-$(uname -m | sed s/x86_64/x64/).zip" -o tracon.zip && unzip -o tracon.zip && ./tracon
 ```
 
 Downloaded in a browser instead? The build is not notarized by Apple yet, so macOS will say it can't verify it. Use the Homebrew command above instead: it checks the zip's sha256 and needs no Gatekeeper workaround. Releases after `beta_0.1` also ship a `SHA256SUMS` file and signed build provenance; see [SECURITY.md](SECURITY.md) to verify a download by hand.
@@ -183,7 +183,7 @@ flowchart TD
 
 ## ⚡ Quick Start
 
-Needs Node.js 23.6 or newer (the engine is TypeScript run by Node's type stripping). Not published to npm. The Homebrew formula above installs `beta_0.2` (`pair`, `hooks`, `away`, `doctor`, `service`, `weekly`, `setup`, `hub`, and `mcp`); to run or develop from source instead:
+Needs Node.js 23.6 or newer (the engine is TypeScript run by Node's type stripping). Not published to npm. The Homebrew formula above installs `beta_0.3` (`pair`, `hooks`, `away`, `doctor`, `service`, `weekly`, `setup`, `hub`, and `mcp`); to run or develop from source instead:
 
 ```bash
 npm ci
