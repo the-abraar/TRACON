@@ -113,6 +113,8 @@ test("inbox and tracon mcp hub_inbox return queued answers for matching open ite
   addItem(hub, { lane: "Decisions", id: "pick-auth", title: "Pick auth", project: "app" });
   addItem(hub, { lane: "Decisions", id: "global-q", title: "Pick license" }); // no project
   addItem(hub, { lane: "Decisions", id: "other-q", title: "Other choice", project: "other" });
+  addItem(hub, { lane: "Setup", id: "moved-item", title: "Setup step", project: "app" });
+  addItem(hub, { lane: "Ready", id: "agent-item", title: "Agent step", project: "app" });
   addItem(hub, { lane: "Decisions", id: "done-q", title: "Finished choice", project: "app" });
   updateItem(hub, "done-q", { done: true });
 
@@ -121,16 +123,24 @@ test("inbox and tracon mcp hub_inbox return queued answers for matching open ite
   const a1 = { id: "pick-auth", answer: "Use passkeys", time: "2026-12-09T12:00:00.000Z", device: "local" };
   const a2 = { id: "global-q", answer: "Apache-2.0", time: "2026-12-09T12:01:00.000Z", device: "device" };
   const aOther = { id: "other-q", answer: "Keep it", time: "2026-12-09T12:02:00.000Z", device: "local" };
+  const aMoved = { id: "moved-item", answer: "Ignore non-decision", time: "2026-12-09T12:02:30.000Z", device: "local" };
+  const aAgent = { id: "agent-item", answer: "Ignore agent item", time: "2026-12-09T12:02:45.000Z", device: "local" };
   const aDone = { id: "done-q", answer: "Old", time: "2026-12-09T12:03:00.000Z", device: "local" };
   const aGone = { id: "missing", answer: "Ghost", time: "2026-12-09T12:04:00.000Z", device: "local" };
   writeFileSync(
     join(stateDir, "hub-answers.jsonl"),
-    [JSON.stringify(a1), "corrupt line", "", JSON.stringify(a2), JSON.stringify(aOther), JSON.stringify(aDone), JSON.stringify(aGone)].join("\n") + "\n",
+    [JSON.stringify(a1), "corrupt line", "", JSON.stringify(a2), JSON.stringify(aOther), JSON.stringify(aMoved), JSON.stringify(aAgent), JSON.stringify(aDone), JSON.stringify(aGone)].join("\n") + "\n",
   );
 
   const box = inbox(hub, "app", git, stateDir);
   assert.deepEqual(box.answers, [a1, a2]);
   assert.deepEqual(inbox(hub, "app", git).answers, []);
+
+  // Re-adding an item with the same title or id as a LOG.md entry never reuses the logged ID
+  assert.equal(addItem(hub, { lane: "Decisions", title: "Finished choice", id: undefined, project: "app" }).id, "finished-choice");
+  assert.throws(() => addItem(hub, { lane: "Decisions", id: "done-q", title: "Duplicate id" }), /already used/);
+  updateItem(hub, "finished-choice", { done: true });
+  assert.equal(addItem(hub, { lane: "Decisions", title: "Finished choice", project: "app" }).id, "finished-choice-2");
 
   const bin = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
   const child = spawn(process.execPath, [bin, "mcp"], { env: { ...process.env, TRACON_STATE: stateDir, TRACON_HUB: hub } });

@@ -28,7 +28,15 @@ export function initHub(dir, git) {
   return made.map(([name]) => name);
 }
 
-const allIds = (dir) => new Set(readHub(dir).items.map((i) => i.id));
+const LOG_ITEM = /^- (?:\[(?: |x|X)\] )?`([^`]+)` \*\*/;
+const logIds = (dir) =>
+  read(join(dir, "LOG.md"))
+    .split("\n")
+    .flatMap((l) => {
+      const m = LOG_ITEM.exec(l.trimEnd());
+      return m ? [m[1]] : [];
+    });
+const allIds = (dir) => new Set([...readHub(dir).items.map((i) => i.id), ...logIds(dir)]);
 
 /** A short id from the title, unique in the hub. */
 export function newId(title, taken) {

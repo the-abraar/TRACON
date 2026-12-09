@@ -7,7 +7,7 @@ import { WebSocketServer } from "ws";
 import { Airspace } from "./airspace.ts";
 import { idleSeconds, isAway } from "./away.ts";
 import { decisionKind, Decisions, type HookInput } from "./decisions.ts";
-import { readHub, readHubSnapshot } from "./hub.ts";
+import { isAnswerableDecision, readHub, readHubSnapshot } from "./hub.ts";
 import { parseSubscription, Pusher } from "./push.ts";
 import { State } from "./state.ts";
 import { watchDirs, watchHubDir } from "./tailers/tailer.ts";
@@ -95,7 +95,8 @@ function readBody(req: IncomingMessage): Promise<any> {
 /** local: deck, API and /ws on 127.0.0.1:<port>. remote: the same behind the device token. hook: /hook/* and POST /api/away on the Unix socket. */
 type Listener = "local" | "remote" | "hook";
 
-const json = (res: ServerResponse, status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+const json = (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) =>
+  res.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
 
 /**
  * Avalokita Engine. Local listener (127.0.0.1:<port>): the Flight Deck, /api/* and /ws. Remote listener
@@ -140,12 +141,15 @@ export async function startEngine(opts: EngineOptions = {}) {
   // Each message is the whole airspace, so clients also learn when a flight leaves or a decision is answered elsewhere.
   let snapshot = "";
   const sockets: WebSocketServer[] = [];
+  let closed = false;
   let pending: NodeJS.Timeout | undefined;
   let watchedHubDir: string | undefined;
   let hubWatcher: FSWatcher | undefined;
   const scheduleRefresh = () => {
+    if (closed) return;
     clearTimeout(pending);
     pending = setTimeout(() => {
+      if (closed) return;
       try {
         refresh();
       } catch (e) {
@@ -154,6 +158,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     }, 150);
   };
   const syncHubWatcher = () => {
+    if (closed) return;
     const dir = currentHubDir();
     if (dir === watchedHubDir && (hubWatcher || !dir)) return;
     hubWatcher?.close();
@@ -165,6 +170,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     }
   };
   const refresh = () => {
+    if (closed) return;
     syncHubWatcher();
     const next = snap();
     if (next === snapshot) return;
@@ -211,8 +217,9 @@ export async function startEngine(opts: EngineOptions = {}) {
 
   async function api(path: string, url: URL, req: IncomingMessage, res: ServerResponse, remote: boolean) {
     const post = req.method === "POST";
+    const hubJson = (status: number, body: unknown) => json(res, status, body, { "cache-control": "no-store" });
     if (path === "/api/flights") return res.writeHead(200, { "content-type": "application/json" }).end(snapshot);
-    if (path === "/api/hub" && req.method === "GET") return json(res, 200, currentHub());
+    if (path === "/api/hub" && req.method === "GET") return hubJson(200, currentHub());
     if (path === "/api/trace") {
       const nodes = air.trace(url.searchParams.get("flight") ?? "");
       return json(res, nodes ? 200 : 404, nodes ? { nodes } : { error: "unknown flight" });
@@ -235,20 +242,20 @@ export async function startEngine(opts: EngineOptions = {}) {
     }
     if (path === "/api/hub/answer") {
       const dir = currentHubDir();
-      if (!dir) return json(res, 404, { error: "no hub configured" });
-      if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "bad body" });
+      if (!dir) return hubJson(404, { error: "no hub configured" });
+      if (!body || typeof body !== "object" || Array.isArray(body)) return hubJson(400, { error: "bad body" });
       const id = typeof body.id === "string" ? body.id.trim() : "";
       const answer = typeof body.answer === "string" ? body.answer.trim() : "";
-      if (!id || !answer || answer.length > 4000) return json(res, 400, { error: "id and non-empty answer (max 4000 chars) are required" });
-      const item = readHub(dir).items.find((i) => i.id === id && !i.done);
-      if (!item) return json(res, 404, { error: "unknown or closed hub item" });
-      if (state.hubAnswers().some((a) => a.id === id)) return json(res, 409, { error: "already answered" });
+      if (!id || !answer || answer.length > 4000) return hubJson(400, { error: "id and non-empty answer (max 4000 chars) are required" });
+      const item = readHub(dir).items.find((i) => i.id === id && isAnswerableDecision(i));
+      if (!item) return hubJson(404, { error: "unknown or non-decision hub item" });
+      if (state.hubAnswers().some((a) => a.id === id)) return hubJson(409, { error: "already answered" });
       const rawDevice = typeof body.device === "string" ? body.device.replace(/[\r\n\t]+/g, " ").trim().slice(0, 64) : "";
       const device = rawDevice || (remote ? "device" : "local");
       const entry: HubAnswer = { id, answer, time: new Date().toISOString(), device };
       state.appendHubAnswer(entry);
       refresh();
-      return json(res, 200, { ok: true, entry });
+      return hubJson(200, { ok: true, entry });
     }
     if (path === "/api/away") {
       if (!MODES.has(body?.mode)) return json(res, 400, { error: "mode must be auto, on or off" });
@@ -399,8 +406,10 @@ export async function startEngine(opts: EngineOptions = {}) {
   // the poll finds new profiles/sessions, moves time-based states (holding after 60s, leaving the window), reads the
   // keyboard idle time for auto-away, lets go of permission prompts the terminal already answered, and attaches to a new hubDir
   const poll = setInterval(async () => {
+    if (closed) return;
     try {
       const next = isAway(mode, await idle());
+      if (closed) return;
       if (next !== away) setAway(next);
       sweep();
       refresh();
@@ -414,10 +423,12 @@ export async function startEngine(opts: EngineOptions = {}) {
     remoteUrl,
     sock: state.sock,
     close: () => {
+      closed = true;
       clearInterval(poll);
       clearTimeout(pending);
       for (const w of watchers) w.close();
       hubWatcher?.close();
+      hubWatcher = undefined;
       broker.release();
       for (const w of sockets) w.close();
       for (const s of servers) s.close(); // closing the socket listener also removes engine.sock

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Account, Decision, FlightPacket, HubItem, HubSnapshot, TraceNode } from "../../avalokita-engine/src/types.ts";
 import { ALERT_COOLDOWN_MS, newlyHolding } from "../src/components/alerts/holding.ts";
-import { buildHubLanes, hubAttentionCount, isOverdue, isUrgentItem } from "../src/components/hub/hubLanes.ts";
+import { buildHubLanes, hubAttentionCount, hubPanelMode, isOverdue, isUrgentItem } from "../src/components/hub/hubLanes.ts";
 import { COL_W, MIN_GROUP, ROW_H, duration, layoutTrace } from "../src/components/radar/layout.ts";
 import { gap, sortAccounts } from "../src/components/fleet/sortAccounts.ts";
 
@@ -284,6 +284,12 @@ test("hubLanes: urgent flag, due <= 3 days, overdue, > 3 days excluded, deduplic
   };
   assert.equal(hubAttentionCount(snap, today), 5, "4 urgent + 1 unanswered decision");
   assert.equal(hubAttentionCount({ items: [], projects: [], pending: {}, answers: [] }, today), 0);
+
+  assert.equal(hubPanelMode({ online: false, local: true, hasToken: false, hasHub: false }), "connecting");
+  assert.equal(hubPanelMode({ online: false, local: false, hasToken: true, hasHub: false }), "connecting");
+  assert.equal(hubPanelMode({ online: false, local: false, hasToken: false, hasHub: false }), "pair");
+  assert.equal(hubPanelMode({ online: true, local: true, hasToken: false, hasHub: false }), "hub");
+  assert.equal(hubPanelMode({ online: false, local: true, hasToken: false, hasHub: true }), "hub");
 });
 
 test("HubView & FleetBar SSR: unconfigured state, live vs queued decision badges, answered state, and switcher badge", async () => {

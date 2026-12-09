@@ -84,7 +84,7 @@ test("readHubSnapshot builds pending counts and filters answers to open items (f
   mkdirSync(hub, { recursive: true });
   writeFileSync(
     join(hub, "OWNER_WORKS.md"),
-    "# Owner works\n\n## Decisions\n\n- [ ] `pick-db` **Choose DB** (shop): SQLite or Postgres?\n- [x] `old-q` **Already closed** (shop)\n",
+    "# Owner works\n\n## Decisions\n\n- [ ] `pick-db` **Choose DB** (shop): SQLite or Postgres?\n- [x] `old-q` **Already closed** (shop)\n\n## Setup\n\n- [ ] `setup-dns` **Setup DNS** (shop)\n",
   );
   writeFileSync(join(hub, "AGENT_WORKS.md"), "# Agent works\n\n## Ready\n\n- [ ] `add-tests` **Add tests** (shop)\n");
   writeFileSync(
@@ -110,11 +110,13 @@ test("readHubSnapshot builds pending counts and filters answers to open items (f
   const a1 = { id: "pick-db", answer: "SQLite", time: "2026-12-09T10:00:00.000Z", device: "local" };
   const a1Dup = { id: "pick-db", answer: "Postgres", time: "2026-12-09T10:05:00.000Z", device: "device" };
   const aClosed = { id: "old-q", answer: "stale", time: "2026-12-09T09:00:00.000Z", device: "local" };
+  const aSetup = { id: "setup-dns", answer: "not a decision", time: "2026-12-09T09:00:00.000Z", device: "local" };
+  const aAgent = { id: "add-tests", answer: "not a decision", time: "2026-12-09T09:00:00.000Z", device: "local" };
   const aMissing = { id: "gone", answer: "nope", time: "2026-12-09T09:00:00.000Z", device: "local" };
-  const snap = readHubSnapshot(hub, [a1, a1Dup, aClosed, aMissing]);
+  const snap = readHubSnapshot(hub, [a1, a1Dup, aClosed, aSetup, aAgent, aMissing]);
 
   assert.equal(snap.dir, hub);
-  assert.equal(snap.items.length, 3);
+  assert.equal(snap.items.length, 4);
   assert.deepEqual(snap.pending, { shop: 2, docs: 1 });
   assert.deepEqual(snap.answers, [a1]);
 });

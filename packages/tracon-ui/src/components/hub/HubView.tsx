@@ -39,6 +39,21 @@ function ItemBadges({ item, today, showLane = false }: { item: HubItem; today: s
   );
 }
 
+function QueuedAnswerBox({ answer, showMeta = false }: { answer: HubAnswer; showMeta?: boolean }) {
+  return (
+    <div className="mt-2 rounded border border-emerald-700/70 bg-emerald-950/40 px-3 py-2 font-mono text-xs text-emerald-200">
+      <div>
+        <span className="font-semibold text-emerald-300">Answered (queued for sync):</span> {answer.answer}
+      </div>
+      {showMeta && (
+        <div className="mt-1 text-[10px] text-emerald-300/80">
+          via {answer.device} · {ago(answer.time)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function HubItemCard({
   item,
   today,
@@ -58,11 +73,7 @@ function HubItemCard({
       <ItemBadges item={item} today={today} showLane={showLane} />
       <h3 className="mt-1.5 break-words text-sm font-semibold text-slate-100">{item.title}</h3>
       {item.detail && <p className="mt-1 break-words text-xs text-slate-400">{item.detail}</p>}
-      {queued && (
-        <div className="mt-2 rounded border border-emerald-700/70 bg-emerald-950/40 px-2.5 py-1.5 font-mono text-xs text-emerald-200">
-          <span className="font-semibold text-emerald-300">Answered (queued for sync):</span> {queued.answer}
-        </div>
-      )}
+      {queued && <QueuedAnswerBox answer={queued} />}
     </article>
   );
 }
@@ -119,14 +130,7 @@ function QueuedDecisionCard({ item, queued, today }: { item: HubItem; queued?: H
       <h3 className="mt-2 break-words text-sm font-semibold text-slate-100">{item.title}</h3>
       {item.detail && <p className="mt-1 break-words text-xs text-slate-400">{item.detail}</p>}
       {answer ? (
-        <div className="mt-3 rounded border border-emerald-700/70 bg-emerald-950/40 px-3 py-2 font-mono text-xs text-emerald-200">
-          <div>
-            <span className="font-semibold text-emerald-300">Answered (queued for sync):</span> {answer.answer}
-          </div>
-          <div className="mt-1 text-[10px] text-emerald-300/80">
-            via {answer.device} · {ago(answer.time)}
-          </div>
-        </div>
+        <QueuedAnswerBox answer={answer} showMeta />
       ) : (
         <form className="mt-3 flex flex-col gap-2 sm:flex-row" onSubmit={submit}>
           <input
@@ -196,24 +200,14 @@ function ProjectsStrip({ projects, pending, dir }: { projects: HubProject[]; pen
   );
 }
 
-function LaneBlock({
-  title,
-  items,
-  today,
-  emptyText = "No items.",
-}: {
-  title: string;
-  items: HubItem[];
-  today: string;
-  emptyText?: string;
-}) {
+function LaneBlock({ title, items, today }: { title: string; items: HubItem[]; today: string }) {
   return (
     <section aria-label={title} className="min-w-0 rounded-lg border border-slate-800/80 bg-slate-900/40 p-3">
       <h3 className="font-mono text-xs tracking-widest text-slate-400">
         {title.toUpperCase()} · {items.length}
       </h3>
       {items.length === 0 ? (
-        <p className="mt-2 font-mono text-xs text-slate-600">{emptyText}</p>
+        <p className="mt-2 font-mono text-xs text-slate-600">No items.</p>
       ) : (
         <div className="mt-2 grid gap-2">
           {items.map((item) => (

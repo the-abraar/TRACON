@@ -205,11 +205,14 @@ export function parseHubAnswers(raw: string): HubAnswer[] {
   });
 }
 
-/** First queued answer per currently open item (optionally scoped to one project or items without a project). */
+/** Only open owner items in the Decisions lane accept queued answers from the UI. */
+export const isAnswerableDecision = (item: HubItem): boolean => !item.done && item.file === "owner" && item.lane === "Decisions";
+
+/** First queued answer per open owner Decision item (optionally scoped to one project or items without a project). */
 export function filterOpenAnswers(items: HubItem[], answers: HubAnswer[], project?: string): HubAnswer[] {
   const open = new Set(
     items
-      .filter((i) => !i.done && (project === undefined || !i.project || i.project === project))
+      .filter((i) => isAnswerableDecision(i) && (project === undefined || !i.project || i.project === project))
       .map((i) => i.id),
   );
   const seen = new Set<string>();

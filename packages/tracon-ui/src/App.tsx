@@ -7,7 +7,7 @@ import { FleetBar, type DeckView } from "./components/fleet/FleetBar.tsx";
 import { SettingsPanel } from "./components/fleet/SettingsPanel.tsx";
 import { FlightCard } from "./components/fleet/FlightCard.tsx";
 import { HubView } from "./components/hub/HubView.tsx";
-import { hubAttentionCount } from "./components/hub/hubLanes.ts";
+import { hubAttentionCount, hubPanelMode } from "./components/hub/hubLanes.ts";
 import { FlightDag } from "./components/radar/FlightDag.tsx";
 import { api, isLocal, savePairToken, token, wsProtocols, wsUrl } from "./lib/remote.ts";
 import { useSettings } from "./lib/settings.ts";
@@ -102,6 +102,7 @@ export default function App() {
   const [traced, setTraced] = useState<string>();
   const tracedFlight = flights.find((f) => f.flightCallsign === traced);
   const hubBadge = hubAttentionCount(hub);
+  const hubMode = view === "hub" ? hubPanelMode({ online, local: isLocal(), hasToken: Boolean(token()), hasHub: Boolean(hub?.dir) }) : undefined;
   const [, setNow] = useState(0);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000); // keeps "Ns ago" fresh
@@ -118,12 +119,12 @@ export default function App() {
         <FleetBar flights={flights} online={online} view={view} onView={setView} hubBadge={hubBadge} />
         <main className="mx-auto max-w-7xl p-4">
           {view === "hub" ? (
-            !online && !isLocal() && !token() ? (
-              <div className="mt-24 text-center font-mono text-sm text-slate-500">
-                <PairForm />
-              </div>
-            ) : (
+            hubMode === "hub" ? (
               <HubView hub={hub} decisions={decisions} focus={focus} />
+            ) : (
+              <div className="mt-24 text-center font-mono text-sm text-slate-500">
+                {hubMode === "pair" ? <PairForm /> : "Connecting to the Avalokita Engine..."}
+              </div>
             )
           ) : (
             <>

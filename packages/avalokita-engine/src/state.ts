@@ -7,8 +7,6 @@ import webpush, { type PushSubscription } from "web-push";
 import { parseHubAnswers } from "./hub.ts";
 import type { HubAnswer } from "./types.ts";
 
-export type { HubAnswer };
-
 /**
  * TRACON's own files under ~/.config/tracon (TRACON_STATE overrides): the device token, the local secret, the web-push
  * keys, the subscribed devices, where the hub lives (hub.json), queued hub answers (hub-answers.jsonl) and the hooks' socket (engine.sock).
