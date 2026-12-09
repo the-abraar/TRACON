@@ -2,7 +2,7 @@
 // profile, and `tracon hook`, the command they run.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
@@ -39,6 +39,15 @@ export function withHooks(settings, cmd) {
   const out = { ...settings, hooks };
   if (!Object.keys(hooks).length) delete out.hooks;
   return out;
+}
+
+/** Copies `<dir>/settings.json` to `backupFile` if present; returns true when a backup was written. */
+export function backupProfileSettings(dir, backupFile) {
+  const file = join(dir, "settings.json");
+  if (!existsSync(file)) return false;
+  mkdirSync(dirname(backupFile), { recursive: true, mode: 0o700 });
+  copyFileSync(file, backupFile);
+  return true;
 }
 
 /** Applies withHooks to each profile's settings.json, backing up a file before changing it. Returns one line per profile. */

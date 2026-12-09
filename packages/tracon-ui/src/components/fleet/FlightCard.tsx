@@ -1,7 +1,7 @@
 import { ArrowRightLeft, FileText, PenLine, Terminal, TriangleAlert, Users, Workflow, Wrench, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../lib/remote.ts";
-import type { FlightPacket, FlightState, ToolAction } from "../../../../avalokita-engine/src/types.ts";
+import type { FlightPacket, FlightState, RuleAnswer, ToolAction } from "../../../../avalokita-engine/src/types.ts";
 
 export const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
@@ -65,11 +65,12 @@ function HandoverButton({ callsign }: { callsign: string }) {
 }
 
 /** `handoverPct`: the quota percentage from which the card offers a handover; undefined turns the offer off. */
-export function FlightCard({ f, maxBurn, selected, onTrace, handoverPct }: { f: FlightPacket; maxBurn: number; selected: boolean; onTrace: () => void; handoverPct?: number }) {
+export function FlightCard({ f, maxBurn, selected, onTrace, handoverPct, ruleAnswers }: { f: FlightPacket; maxBurn: number; selected: boolean; onTrace: () => void; handoverPct?: number; ruleAnswers?: RuleAnswer[] }) {
   const st = STATE[f.flightState];
   const Icon = f.activeTool ? ACTION_ICON[f.activeTool.action] : null;
   const fuel = f.fuelMetrics;
   const tcas = f.collisionWarning;
+  const matchingRules = (ruleAnswers ?? []).filter((r) => r.callsign === f.flightCallsign).slice(-3);
   const ring = f.flightState === "holding" ? "border-amber-400 shadow-[0_0_24px_-6px] shadow-amber-400" : tcas ? "border-red-500" : f.flightState === "aborted" ? "border-red-800" : selected ? "border-emerald-500" : "border-slate-800";
   return (
     <article className={`min-w-0 rounded-lg border bg-slate-900/70 p-4 ${ring}`}>
@@ -137,6 +138,22 @@ export function FlightCard({ f, maxBurn, selected, onTrace, handoverPct }: { f: 
                 {key} ×{n}
               </li>
             ))}
+        </ul>
+      )}
+
+      {matchingRules.length > 0 && (
+        <ul className="mt-2 grid gap-1" aria-label="Rule answers">
+          {matchingRules.map((r, i) => (
+            <li key={`${r.time}-${i}`} className="rounded border border-slate-800 bg-slate-950/70 px-2 py-1 font-mono text-[10px] text-slate-300">
+              <span className={r.action === "deny" ? "font-semibold text-red-300" : "font-semibold text-amber-300"}>
+                RULE {r.action.toUpperCase()}
+              </span>
+              {" · "}
+              {r.tool}
+              {r.why ? ` — ${r.why}` : ""}
+              <span className="text-slate-500"> · {ago(r.time)}</span>
+            </li>
+          ))}
         </ul>
       )}
 

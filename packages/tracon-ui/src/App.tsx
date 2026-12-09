@@ -93,7 +93,7 @@ function useFocusedDecision() {
 }
 
 export default function App() {
-  const { flights, accounts, decisions, away, hub, online } = useAirspace();
+  const { flights, accounts, decisions, away, hub, ruleAnswers, online } = useAirspace();
   const focus = useFocusedDecision();
   const alerts = useHoldingAlerts(flights);
   const theme = useTheme();
@@ -120,7 +120,7 @@ export default function App() {
         <main className="mx-auto max-w-7xl p-4">
           {view === "hub" ? (
             hubMode === "hub" ? (
-              <HubView hub={hub} decisions={decisions} focus={focus} />
+              <HubView hub={hub} decisions={decisions} focus={focus} away={away.away} />
             ) : (
               <div className="mt-24 text-center font-mono text-sm text-slate-500">
                 {hubMode === "pair" ? <PairForm /> : "Connecting to the Avalokita Engine..."}
@@ -128,7 +128,7 @@ export default function App() {
             )
           ) : (
             <>
-              <DecisionInbox decisions={decisions} focus={focus} />
+              <DecisionInbox decisions={decisions} focus={focus} away={away.away} />
               {tracedFlight && <FlightDag key={tracedFlight.flightCallsign} flight={tracedFlight} theme={theme.theme} onClose={() => setTraced(undefined)} />}
               {flights.length === 0 ? (
                 <div className="mt-24 text-center font-mono text-sm text-slate-500">
@@ -147,6 +147,7 @@ export default function App() {
                       handoverPct={settings.handover ? settings.handoverPct : undefined}
                       maxBurn={Math.max(...flights.map((x) => x.fuelMetrics.burnRatePerMin))}
                       selected={f.flightCallsign === traced}
+                      ruleAnswers={ruleAnswers}
                       onTrace={() => setTraced(f.flightCallsign === traced ? undefined : f.flightCallsign)}
                     />
                   ))}

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { COLLISION_WINDOW_MS, findCollisions, type FileWrite } from "./collision.ts";
 import { Flight, type LiveInfo } from "./normalizer.ts";
-import { parseQuotaFiles, readQuota, readUsage } from "./quota.ts";
+import { enrichAccounts, parseQuotaFiles, readQuota, readUsage } from "./quota.ts";
 import { parseAgyLine } from "./parsers/agy.ts";
 import { parseClaudeLine } from "./parsers/claude.ts";
 import { agyHomes, agyTasks, agyTranscripts } from "./scanners/agy.ts";
@@ -164,7 +164,7 @@ export class Airspace {
       return { profile: p.name, tier: this.tiers.get(p.name) ?? "pro_20", ...used((e) => e.profile === p.name), ...(file === undefined ? {} : readUsage(file, now)) };
     });
     const agy = this.agyAccounts().map((h): Account => ({ profile: h.name, kind: "agy", tier: "gemini", ...used((e) => e.agy === h.name) }));
-    return [...claude, ...agy];
+    return enrichAccounts([...claude, ...agy], now);
   }
 
   /** The callsign of the Claude session that owns a transcript (a hook body gives its transcript_path and session_id). */

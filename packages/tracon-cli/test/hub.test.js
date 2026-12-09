@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readHub, readProjects } from "../../avalokita-engine/src/hub.ts";
 import {
-  acquireSyncLock, addItem, capture, claudeSyncArgs, DEFAULT_SYNC_TIMEOUT_MS, inbox, initHub, isDue, markSynced, MAX_LOCK_AGE_MS, nudge, register, SYNC_ALLOWED_TOOLS, SYNC_DISALLOWED_TOOLS, syncDue, updateItem,
+  acquireSyncLock, addItem, capture, claudeSyncArgs, DEFAULT_SYNC_TIMEOUT_MS, defaultIsAlive, inbox, initHub, isDue, markSynced, MAX_LOCK_AGE_MS, nudge, register, SYNC_ALLOWED_TOOLS, SYNC_DISALLOWED_TOOLS, syncDue, updateItem,
 } from "../src/hub.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "tracon-hub-"));
@@ -499,4 +499,78 @@ test("CLI: TRACON_HUB_SYNCING=1 short-circuits capture/nudge, and hub sync --due
   assert.equal(ran.syncing, "1");
   assert.equal(ran.hub, hub);
   assert.equal(ran.state, stateDir);
+});
+
+test("defaultIsAlive and acquireSyncLock reject EPERM, non-node/tracon processes, and reused PIDs", () => {
+  const lstart = "Thu Dec 10 03:00:00 2026";
+  const lstartMs = Date.parse(`${lstart} GMT`); // the probe stands in for `ps` run with TZ=UTC
+  const okProbe = { kill0: () => {}, ps: () => `${lstart} /usr/local/bin/node\n` };
+
+  assert.equal(defaultIsAlive(123, new Date(lstartMs).toISOString(), okProbe), true);
+  assert.equal(defaultIsAlive(123, new Date(lstartMs - 5000).toISOString(), okProbe), true);
+  assert.equal(defaultIsAlive(123, new Date(lstartMs).toISOString(), { kill0: () => {}, ps: () => `${lstart} /opt/homebrew/bin/tracon\n` }), true);
+
+  // EPERM is never treated as alive
+  assert.equal(
+    defaultIsAlive(123, undefined, {
+      kill0: () => {
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      },
+      ps: () => `${lstart} node\n`,
+    }),
+    false,
+  );
+
+  // Non-node/tracon process
+  assert.equal(defaultIsAlive(123, undefined, { kill0: () => {}, ps: () => `${lstart} /usr/bin/vim\n` }), false);
+
+  // Reused PID (> 5000 ms after lock startedAt)
+  assert.equal(defaultIsAlive(123, new Date(lstartMs - 5001).toISOString(), okProbe), false);
+
+  // acquireSyncLock passes data.startedAt to isAlive and reclaims a reused-PID lock pointing at current node PID
+  const lockPath = join(tmp, "reused-lock", "hub-sync.lock");
+  mkdirSync(join(tmp, "reused-lock"), { recursive: true });
+  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: "old", startedAt: "2020-01-01T00:00:00.000Z" }));
+  const seen = [];
+  const lock = acquireSyncLock(lockPath, {
+    now: new Date(),
+    isAlive: (pid, startedAt) => {
+      seen.push({ pid, startedAt });
+      return defaultIsAlive(pid, startedAt);
+    },
+  });
+  assert.ok(lock, "lock held by reused PID is reclaimed");
+  assert.ok(seen.length >= 1);
+  assert.deepEqual(seen[0], { pid: process.pid, startedAt: "2020-01-01T00:00:00.000Z" });
+  lock.release();
+});
+
+test("CLI: hub list --json outputs open items and rejects bad flags with exit 2", () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const hub = join(tmp, "h-json");
+  const stateDir = join(tmp, "h-json-state");
+  initHub(hub, git);
+  addItem(hub, { lane: "Ready", id: "open-1", title: "Open task", project: "p" });
+  addItem(hub, { lane: "Ready", id: "done-1", title: "Done task", project: "p" });
+  updateItem(hub, "done-1", { done: true });
+  mkdirSync(stateDir, { recursive: true });
+  const envClean = { PATH: process.env.PATH, HOME: tmp, TRACON_STATE: stateDir, TRACON_HUB: hub };
+
+  const res = spawnSync(process.execPath, [cli, "hub", "list", "--json"], { encoding: "utf8", env: envClean });
+  assert.equal(res.status, 0, res.stderr);
+  const data = JSON.parse(res.stdout);
+  assert.equal(data.dir, hub);
+  assert.deepEqual(data.items.map((i) => i.id), ["open-1"]);
+
+  const badFlag = spawnSync(process.execPath, [cli, "hub", "list", "--bogus"], { encoding: "utf8", env: envClean });
+  assert.equal(badFlag.status, 2);
+
+  assert.equal(spawnSync(process.execPath, [cli, "hub", "init", "--bogus"], { encoding: "utf8", env: envClean }).status, 2);
+  assert.equal(spawnSync(process.execPath, [cli, "hub", "register", "--bogus"], { encoding: "utf8", env: envClean }).status, 2);
+
+  const missingHub = spawnSync(process.execPath, [cli, "hub", "list", "--json"], {
+    encoding: "utf8",
+    env: { ...envClean, TRACON_HUB: join(tmp, "does-not-exist-hub") },
+  });
+  assert.equal(missingHub.status, 3);
 });

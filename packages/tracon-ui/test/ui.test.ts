@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Account, Decision, FlightPacket, HubItem, HubSnapshot, TraceNode } from "../../avalokita-engine/src/types.ts";
+import type { Account, Decision, FlightPacket, HubItem, HubSnapshot, RuleAnswer, TraceNode } from "../../avalokita-engine/src/types.ts";
 import { ALERT_COOLDOWN_MS, newlyHolding } from "../src/components/alerts/holding.ts";
 import { buildHubLanes, hubAttentionCount, hubPanelMode, isOverdue, isUrgentItem } from "../src/components/hub/hubLanes.ts";
 import { COL_W, MIN_GROUP, ROW_H, duration, layoutTrace } from "../src/components/radar/layout.ts";
@@ -340,6 +340,60 @@ test("HubView & FleetBar SSR: unconfigured state, live vs queued decision badges
     assert.match(bar, /RADAR/);
     assert.match(bar, /HUB/);
     assert.match(bar, /2 hub items need attention/);
+
+    // AccountsRail SSR: roomPerDay and NEXT badge
+    const { AccountsRail } = await vite.ssrLoadModule("/src/components/fleet/AccountsRail.tsx");
+    const rail = renderToStaticMarkup(
+      createElement(AccountsRail, {
+        initialMenu: "accounts",
+        settings: null,
+        accounts: [
+          { profile: "BIZ", tier: "team_100", tokens: 500, fiveHour: { pct: 20 }, weekly: { pct: 50 }, roomPerDay: 12.5, nextToUse: true },
+          { profile: "", tier: "pro_20", tokens: 100 },
+        ],
+      }),
+    );
+    assert.match(rail, /~12\.5%\/d/);
+    assert.match(rail, /NEXT/);
+
+    // DecisionInbox & HubView SSR: why each held decision waits and auto-release time left
+    const { DecisionInbox } = await vite.ssrLoadModule("/src/components/decisions/DecisionInbox.tsx");
+    const qDec: Decision = {
+      id: "q1",
+      callsign: "CL-A",
+      kind: "question",
+      tool: "AskUserQuestion",
+      input: { questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }] },
+      cwd: "/tmp/p",
+      createdAt: 0,
+    };
+    const pDec: Decision = {
+      id: "p1",
+      callsign: "CL-A",
+      kind: "permission",
+      tool: "Bash",
+      input: { command: "ls" },
+      cwd: "/tmp/p",
+      createdAt: 0,
+    };
+    const inboxAway = renderToStaticMarkup(createElement(DecisionInbox, { decisions: [qDec, pDec], away: true, now: 360_000 }));
+    assert.match(inboxAway, /waiting on phone answer · auto-release in 52m/);
+    assert.match(inboxAway, /waiting on phone answer or terminal · auto-release in 52m/);
+    const inboxDesk = renderToStaticMarkup(createElement(DecisionInbox, { decisions: [qDec], away: false, now: 360_000 }));
+    assert.match(inboxDesk, /waiting on handing back to terminal · auto-release in 52m/);
+
+    // FlightCard SSR: shows matching callsign's rule-made answers only
+    const { FlightCard } = await vite.ssrLoadModule("/src/components/fleet/FlightCard.tsx");
+    const ruleAnswers: RuleAnswer[] = [
+      { time: new Date().toISOString(), callsign: "CL-A", tool: "Bash", action: "deny", why: "No rm -rf", pattern: "^rm" },
+      { time: new Date().toISOString(), callsign: "CL-OTHER", tool: "Write", action: "terminal", pattern: "/etc" },
+    ];
+    const cardHtml = renderToStaticMarkup(
+      createElement(FlightCard, { f: flight("CL-A", "cruising"), maxBurn: 100, selected: false, onTrace: () => {}, ruleAnswers }),
+    );
+    assert.match(cardHtml, /RULE DENY/);
+    assert.match(cardHtml, /No rm -rf/);
+    assert.doesNotMatch(cardHtml, /RULE TERMINAL/);
   } finally {
     await vite.close();
   }

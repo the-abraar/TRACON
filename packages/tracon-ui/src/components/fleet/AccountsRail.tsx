@@ -30,8 +30,8 @@ function Window({ label, w }: { label: string; w?: QuotaWindow }) {
 }
 
 /** Left rail with two menus: Accounts (every Claude profile with its 5-hour and weekly quota from its usage mirror) and Settings. */
-export function AccountsRail({ accounts, settings }: { accounts: Account[]; settings: ReactNode }) {
-  const [menu, setMenu] = useState<"accounts" | "settings">();
+export function AccountsRail({ accounts, settings, initialMenu }: { accounts: Account[]; settings: ReactNode; initialMenu?: "accounts" | "settings" }) {
+  const [menu, setMenu] = useState<"accounts" | "settings" | undefined>(initialMenu);
   const [sort, setSort] = useState<SortKey>("profile");
   const [worstFirst, setWorstFirst] = useState(false);
   const [removing, setRemoving] = useState<Account>();
@@ -91,7 +91,14 @@ export function AccountsRail({ accounts, settings }: { accounts: Account[]; sett
                   )}
                   <div className="rounded border border-slate-800 bg-slate-900/60 p-2">
                     <div className="mb-2 flex items-center justify-between font-mono text-xs">
-                      <span className="text-slate-200">{accountPaths(a).dir}</span>
+                      <span className="flex items-center gap-1.5 text-slate-200">
+                        {accountPaths(a).dir}
+                        {a.nextToUse && (
+                          <span className="rounded border border-emerald-500/60 bg-emerald-500/20 px-1 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            NEXT
+                          </span>
+                        )}
+                      </span>
                       <span className="flex items-center gap-2 text-[10px] text-slate-500">
                         {SQUAWK[a.tier]}
                         {accountPaths(a).removable && (
@@ -105,6 +112,12 @@ export function AccountsRail({ accounts, settings }: { accounts: Account[]; sett
                       <Window label="5-HOUR" w={a.fiveHour} />
                       <Window label="WEEKLY" w={a.weekly} />
                     </div>
+                    {a.roomPerDay !== undefined && (
+                      <div className="mt-1.5 flex justify-between font-mono text-[10px] text-slate-400">
+                        <span>ROOM / DAY</span>
+                        <span className="text-emerald-300">~{a.roomPerDay.toFixed(1)}%/d</span>
+                      </div>
+                    )}
                     <div className="mt-2 font-mono text-[10px] text-slate-500">{tokens(a.tokens)} tok{a.costUsd !== undefined ? ` (${usd(a.costUsd)} at API prices)` : ""} in window · {a.updatedAt ? `read ${ago(a.updatedAt)}` : "no usage mirror (TRACON_QUOTA)"}</div>
                   </div>
                 </li>

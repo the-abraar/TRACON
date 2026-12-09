@@ -5,14 +5,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import webpush, { type PushSubscription } from "web-push";
 import { parseHubAnswers } from "./hub.ts";
-import type { HubAnswer } from "./types.ts";
+import { parseRuleAnswers, parseRules } from "./rules.ts";
+import type { HubAnswer, PermissionRule, RuleAnswer } from "./types.ts";
 
 /**
  * TRACON's own files under ~/.config/tracon (TRACON_STATE overrides): the device token, the local secret, the web-push
- * keys, the subscribed devices, where the hub lives (hub.json), queued hub answers (hub-answers.jsonl) and the hooks' socket (engine.sock).
+ * keys, the subscribed devices, where the hub lives (hub.json), queued hub answers (hub-answers.jsonl), permission rules
+ * (rules.json), rule-made answers (rule-answers.jsonl) and the hooks' socket (engine.sock).
  * The only engine module that writes, and only these names in that directory (scripts/check.sh).
  */
-type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json" | "hub.json" | "hub-answers.jsonl";
+type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json" | "hub.json" | "hub-answers.jsonl" | "rules.json" | "rule-answers.jsonl";
 
 /** Constant-time comparison; nothing on disk = nothing is authorized. */
 function same(given: string | undefined, want: string | undefined): boolean {
@@ -82,6 +84,27 @@ export class State {
   /** Reads queued hub decision answers from `hub-answers.jsonl`, skipping blank or corrupt lines. */
   hubAnswers(): HubAnswer[] {
     return parseHubAnswers(this.read("hub-answers.jsonl") ?? "");
+  }
+
+  /** Optional deny-only permission rules from `rules.json` (absent or invalid = no rules). */
+  rules(): PermissionRule[] {
+    return parseRules(this.read("rules.json") ?? "");
+  }
+
+  /** Writes `rules.json` (used in tests or tooling; hand-edited by the owner). */
+  saveRules(rules: PermissionRule[]): void {
+    this.write("rules.json", JSON.stringify(rules, null, 2) + "\n");
+  }
+
+  /** Appends a rule-made permission answer to `rule-answers.jsonl` (0600 inside 0700 state dir). */
+  appendRuleAnswer(entry: RuleAnswer): void {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(this.dir, "rule-answers.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+  }
+
+  /** Reads rule-made permission answers from `rule-answers.jsonl`, skipping blank or corrupt lines. */
+  ruleAnswers(): RuleAnswer[] {
+    return parseRuleAnswers(this.read("rule-answers.jsonl") ?? "");
   }
 
   token(): string | undefined {
