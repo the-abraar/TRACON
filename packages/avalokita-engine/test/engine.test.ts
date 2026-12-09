@@ -1021,11 +1021,12 @@ test("server hub: picks up hubDir when configured after engine start", async () 
     const late = msgs.at(-1);
     assert.equal(late.hub.items[0].id, "set-dns");
 
-    // now watcher should be attached to the newly configured hubDir
+    // now watcher should be attached to the newly configured hubDir; allow FSEvents stream startup to settle
+    await new Promise((r) => setTimeout(r, 150));
     const tEdit = Date.now();
     writeFileSync(join(hubDir, "OWNER_WORKS.md"), "# Owner works\n\n## Setup\n\n- [ ] `set-dns` **Configure DNS** (web)\n- [ ] `set-tls` **Enable TLS** (web)\n");
     await waitFor(async () => (msgs.some((m) => m.hub?.items?.some((i: any) => i.id === "set-tls")) ? true : undefined), "watch on late hubDir");
-    assert.ok(Date.now() - tEdit < 1500);
+    assert.ok(Date.now() - tEdit < 1000);
   } finally {
     ws.close();
     eng.close();

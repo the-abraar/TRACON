@@ -140,13 +140,39 @@ export async function startEngine(opts: EngineOptions = {}) {
   // Each message is the whole airspace, so clients also learn when a flight leaves or a decision is answered elsewhere.
   let snapshot = "";
   const sockets: WebSocketServer[] = [];
+  let pending: NodeJS.Timeout | undefined;
+  let watchedHubDir: string | undefined;
+  let hubWatcher: FSWatcher | undefined;
+  const scheduleRefresh = () => {
+    clearTimeout(pending);
+    pending = setTimeout(() => {
+      try {
+        refresh();
+      } catch (e) {
+        console.error("tracon: refresh failed:", e); // same guard as the poll: a watch event must not stop the engine
+      }
+    }, 150);
+  };
+  const syncHubWatcher = () => {
+    const dir = currentHubDir();
+    if (dir === watchedHubDir && (hubWatcher || !dir)) return;
+    hubWatcher?.close();
+    hubWatcher = undefined;
+    watchedHubDir = dir;
+    if (dir) {
+      hubWatcher = watchHubDir(dir, scheduleRefresh);
+      if (!hubWatcher) watchedHubDir = undefined;
+    }
+  };
   const refresh = () => {
+    syncHubWatcher();
     const next = snap();
     if (next === snapshot) return;
     snapshot = next;
     for (const w of sockets) for (const c of w.clients) c.send(snapshot);
   };
   const broker = new Decisions(() => refresh());
+  syncHubWatcher();
   snapshot = snap();
 
   const sweep = () => broker.sweep(Date.now(), (tp, tool, input) => air.waiting(tp, tool, input));
@@ -369,32 +395,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     throw e;
   }
 
-  let pending: NodeJS.Timeout | undefined;
-  const scheduleRefresh = () => {
-    clearTimeout(pending);
-    pending = setTimeout(() => {
-      try {
-        refresh();
-      } catch (e) {
-        console.error("tracon: refresh failed:", e); // same guard as the poll: a watch event must not stop the engine
-      }
-    }, 150);
-  };
   const watchers = watchDirs(air.roots(), scheduleRefresh);
-  let watchedHubDir: string | undefined;
-  let hubWatcher: FSWatcher | undefined;
-  const syncHubWatcher = () => {
-    const dir = currentHubDir();
-    if (dir === watchedHubDir && (hubWatcher || !dir)) return;
-    hubWatcher?.close();
-    hubWatcher = undefined;
-    watchedHubDir = dir;
-    if (dir) {
-      hubWatcher = watchHubDir(dir, scheduleRefresh);
-      if (!hubWatcher) watchedHubDir = undefined;
-    }
-  };
-  syncHubWatcher();
   // the poll finds new profiles/sessions, moves time-based states (holding after 60s, leaving the window), reads the
   // keyboard idle time for auto-away, lets go of permission prompts the terminal already answered, and attaches to a new hubDir
   const poll = setInterval(async () => {
@@ -402,7 +403,6 @@ export async function startEngine(opts: EngineOptions = {}) {
       const next = isAway(mode, await idle());
       if (next !== away) setAway(next);
       sweep();
-      syncHubWatcher();
       refresh();
     } catch (e) {
       console.error("tracon: poll failed:", e); // an unreadable transcript must not stop the engine
