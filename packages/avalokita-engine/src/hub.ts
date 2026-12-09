@@ -29,6 +29,8 @@ export interface HubItem {
   project?: string;
   due?: string;
   urgent: boolean;
+  after?: string[];
+  profile?: string;
   detail?: string;
 }
 
@@ -41,7 +43,7 @@ export interface HubProject {
 }
 
 const ITEM = /^- \[( |x|X)\] `([^`]+)` \*\*(.+?)\*\*(?: \(([^)]*)\))?(?:: (.*))?$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+export const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
 /** The file a lane lives in, matched case-insensitively; undefined for a lane that doesn't exist. */
@@ -53,19 +55,65 @@ export function laneFile(lane: string): { file: HubFile; lane: string } | undefi
   return undefined;
 }
 
+function splitMeta(raw: string): string[] {
+  const chunks: string[] = [];
+  let inAfter = false;
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const hasLeadingSpace = /^\s/.test(part);
+    const startsMultiWordMeta =
+      (trimmed.startsWith("due ") && DATE.test(trimmed.slice(4))) ||
+      trimmed.startsWith("profile ") ||
+      trimmed.startsWith("after ");
+    // `after id1,id2` joins dependency IDs with `,` (no space), whereas metadata chunks use `, `.
+    if (inAfter && !hasLeadingSpace && !startsMultiWordMeta) {
+      chunks[chunks.length - 1] += `,${trimmed}`;
+    } else {
+      chunks.push(trimmed);
+      inAfter = trimmed.startsWith("after ");
+    }
+  }
+  return chunks;
+}
+
 export function parseItem(line: string, lane: string, file: HubFile): HubItem | undefined {
   const m = ITEM.exec(line.trimEnd());
   if (!m) return undefined;
-  const meta = (m[4] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const meta = splitMeta(m[4] ?? "");
   const due = meta.find((s) => s.startsWith("due ") && DATE.test(s.slice(4)))?.slice(4);
-  const project = meta.find((s) => s !== "urgent" && !s.startsWith("due "));
-  return { id: m[2], title: m[3], done: m[1] !== " ", lane, file, project, due, urgent: meta.includes("urgent"), detail: m[5] || undefined };
+  const after = meta
+    .filter((s) => s.startsWith("after "))
+    .flatMap((s) => s.slice(6).split(",").map((x) => x.trim()).filter(Boolean));
+  const profile = meta.find((s) => s.startsWith("profile "))?.slice(8).trim() || undefined;
+  const project = meta.find((s) => s !== "urgent" && !s.startsWith("due ") && !s.startsWith("after ") && !s.startsWith("profile "));
+  return {
+    id: m[2],
+    title: m[3],
+    done: m[1] !== " ",
+    lane,
+    file,
+    project,
+    due,
+    urgent: meta.includes("urgent"),
+    ...(after.length ? { after } : {}),
+    ...(profile ? { profile } : {}),
+    detail: m[5] || undefined,
+  };
 }
 
 /** One line per item; strips what would break the format (newlines, `**`, parens and commas in metadata). */
 export function formatItem(it: Omit<HubItem, "lane" | "file">): string {
   const flat = (s: string) => s.replace(/\s+/g, " ").trim();
-  const meta = [it.project && flat(it.project).replace(/[(),]/g, ""), it.due && DATE.test(it.due) && `due ${it.due}`, it.urgent && "urgent"].filter(Boolean);
+  const after = (it.after ?? []).map((id) => flat(id).replace(/[(),\s]/g, "")).filter(Boolean);
+  const profile = it.profile ? flat(it.profile).replace(/[(),]/g, "") : "";
+  const meta = [
+    it.project && flat(it.project).replace(/[(),]/g, ""),
+    it.due && DATE.test(it.due) && `due ${it.due}`,
+    it.urgent && "urgent",
+    after.length > 0 && `after ${after.join(",")}`,
+    profile && `profile ${profile}`,
+  ].filter(Boolean);
   const title = flat(it.title).replace(/\*\*/g, "").replace(/`/g, "'");
   const detail = it.detail && flat(it.detail);
   return `- [${it.done ? "x" : " "}] \`${it.id}\` **${title}**${meta.length ? ` (${meta.join(", ")})` : ""}${detail ? `: ${detail}` : ""}`;
@@ -208,6 +256,41 @@ export function parseHubAnswers(raw: string): HubAnswer[] {
 /** Only open owner items in the Decisions lane accept queued answers from the UI. */
 export const isAnswerableDecision = (item: HubItem): boolean => !item.done && item.file === "owner" && item.lane === "Decisions";
 
+export type HubAnswerErrorCode = "no_hub" | "bad_input" | "not_found" | "not_decision" | "already_answered";
+
+export type HubAnswerValidation =
+  | { ok: true; entry: HubAnswer; item: HubItem }
+  | { ok: false; code: HubAnswerErrorCode; error: string };
+
+/** Validates a queued decision answer against hub config, open Decisions items, and existing answers. */
+export function validateHubAnswer(opts: {
+  dir: string | undefined;
+  items?: HubItem[];
+  answers: HubAnswer[];
+  id: unknown;
+  answer: unknown;
+  device?: unknown;
+  defaultDevice?: string;
+  now?: Date;
+}): HubAnswerValidation {
+  if (!opts.dir) return { ok: false, code: "no_hub", error: "no hub configured" };
+  const id = typeof opts.id === "string" ? opts.id.trim() : "";
+  const answer = typeof opts.answer === "string" ? opts.answer.trim() : "";
+  if (!id || !answer || answer.length > 4000) {
+    return { ok: false, code: "bad_input", error: "id and non-empty answer (max 4000 chars) are required" };
+  }
+  const items = opts.items ?? readHub(opts.dir).items;
+  const matched = items.filter((i) => i.id === id);
+  if (!matched.length) return { ok: false, code: "not_found", error: "unknown hub item" };
+  const item = matched.find(isAnswerableDecision);
+  if (!item) return { ok: false, code: "not_decision", error: "hub item is not an open decision" };
+  if (opts.answers.some((a) => a.id === id)) return { ok: false, code: "already_answered", error: "already answered" };
+  const sanitizeDevice = (v: unknown) => (typeof v === "string" ? v.replace(/[\r\n\t]+/g, " ").trim().slice(0, 64) : "");
+  const device = sanitizeDevice(opts.device) || sanitizeDevice(opts.defaultDevice) || "local";
+  const entry: HubAnswer = { id, answer, time: (opts.now ?? new Date()).toISOString(), device };
+  return { ok: true, entry, item };
+}
+
 /** First queued answer per open owner Decision item (optionally scoped to one project or items without a project). */
 export function filterOpenAnswers(items: HubItem[], answers: HubAnswer[], project?: string): HubAnswer[] {
   const open = new Set(
@@ -232,3 +315,15 @@ export function readHubSnapshot(dir: string | undefined, answers: HubAnswer[] = 
   const pending = Object.fromEntries(projects.map((p) => [p.name, pendingEvents(dir, p).length]));
   return { dir, items, projects, pending, answers: filterOpenAnswers(items, answers) };
 }
+
+export {
+  AGENT_LANES,
+  OWNER_LANES,
+  addDays,
+  buildHubLanes,
+  hubAttentionCount,
+  isOverdue,
+  isUrgentItem,
+  localDate,
+  type HubLanes,
+} from "./hubLanes.ts";

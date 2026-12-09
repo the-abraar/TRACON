@@ -45,7 +45,7 @@ export function initHub(dir, git) {
 }
 
 const LOG_ITEM = /^- (?:\[(?: |x|X)\] )?`([^`]+)` \*\*/;
-const logIds = (dir) =>
+export const logIds = (dir) =>
   read(join(dir, "LOG.md"))
     .split("\n")
     .flatMap((l) => {
@@ -53,6 +53,24 @@ const logIds = (dir) =>
       return m ? [m[1]] : [];
     });
 const allIds = (dir) => new Set([...readHub(dir).items.map((i) => i.id), ...logIds(dir)]);
+
+function parseAfter(raw) {
+  if (raw === undefined) return undefined;
+  const list = Array.isArray(raw) ? raw : String(raw).split(",");
+  const ids = list.map((s) => String(s).trim()).filter(Boolean);
+  for (const x of ids) {
+    if (!ID.test(x)) throw new Error(`invalid after id "${x}"`);
+  }
+  return ids;
+}
+
+function parseProfile(raw) {
+  if (raw === undefined) return undefined;
+  const s = String(raw).replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  if (/[(),]/.test(s)) throw new Error(`invalid profile "${raw}"`);
+  return s;
+}
 
 /** A short id from the title, unique in the hub. */
 export function newId(title, taken) {
@@ -63,13 +81,25 @@ export function newId(title, taken) {
 }
 
 /** Adds an item to a lane; returns it as written. */
-export function addItem(dir, { lane, title, id, project, due, urgent = false, detail }) {
+export function addItem(dir, { lane, title, id, project, due, urgent = false, after, profile, detail }) {
   const where = laneFile(String(lane ?? ""));
   if (!where) throw new Error(`unknown lane "${lane}"; lanes: ${[...LANES.owner, ...LANES.agent].join(", ")}`);
   if (!String(title ?? "").trim()) throw new Error("title is required");
   const taken = allIds(dir);
   if (id !== undefined && (!ID.test(id) || taken.has(id))) throw new Error(`id "${id}" is invalid or already used`);
-  const item = { id: id ?? newId(title, taken), title, done: false, project, due, urgent: Boolean(urgent), detail };
+  const afterList = parseAfter(after);
+  const cleanProfile = parseProfile(profile);
+  const item = {
+    id: id ?? newId(title, taken),
+    title,
+    done: false,
+    project,
+    due,
+    urgent: Boolean(urgent),
+    ...(afterList?.length ? { after: afterList } : {}),
+    ...(cleanProfile ? { profile: cleanProfile } : {}),
+    detail,
+  };
   const file = join(dir, FILES[where.file]);
   save(file, insertInLane(read(file), where.lane, formatItem(item)));
   return { ...item, ...where };
@@ -87,6 +117,16 @@ export function updateItem(dir, id, patch, now = new Date()) {
     const rest = lines.join("\n");
     const fields = ["title", "done", "project", "due", "urgent", "detail"];
     const item = { ...hit, ...Object.fromEntries(Object.entries(patch).filter(([k, v]) => v !== undefined && fields.includes(k))) };
+    if (patch.after !== undefined) {
+      const afterList = parseAfter(patch.after);
+      if (afterList.length) item.after = afterList;
+      else delete item.after;
+    }
+    if (patch.profile !== undefined) {
+      const cleanProfile = parseProfile(patch.profile);
+      if (cleanProfile) item.profile = cleanProfile;
+      else delete item.profile;
+    }
     if (patch.done) {
       save(file, rest);
       const log = join(dir, "LOG.md");

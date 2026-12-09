@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { addLogEntry, formatItem, insertInLane, laneFile, parseItem, parseList, projectFor, readHubSnapshot, type HubProject } from "../src/hub.ts";
+import { addLogEntry, formatItem, insertInLane, laneFile, parseItem, parseList, projectFor, readHubSnapshot, validateHubAnswer, type HubItem, type HubProject } from "../src/hub.ts";
 import { State } from "../src/state.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "tracon-engine-hub-"));
@@ -119,4 +119,108 @@ test("readHubSnapshot builds pending counts and filters answers to open items (f
   assert.equal(snap.items.length, 4);
   assert.deepEqual(snap.pending, { shop: 2, docs: 1 });
   assert.deepEqual(snap.answers, [a1]);
+});
+
+test("parseItem and formatItem round-trip after dependencies and profile cleanly", () => {
+  const line = "- [ ] `ship-v2` **Ship v2 release** (app, due 2026-12-22, urgent, after build-api,write-docs, profile deep): final checks";
+  const parsed = parseItem(line, "Ready", "agent")!;
+  assert.deepEqual(parsed, {
+    id: "ship-v2",
+    title: "Ship v2 release",
+    done: false,
+    lane: "Ready",
+    file: "agent",
+    project: "app",
+    due: "2026-12-22",
+    urgent: true,
+    after: ["build-api", "write-docs"],
+    profile: "deep",
+    detail: "final checks",
+  });
+  assert.equal(formatItem(parsed), line);
+
+  // When `after` is first or only metadata, comma-joined ids never leak into `project`
+  const onlyAfter = parseItem("- [ ] `step-2` **Step 2** (after task-a,task-b)", "Ready", "agent")!;
+  assert.deepEqual(onlyAfter.after, ["task-a", "task-b"]);
+  assert.equal(onlyAfter.project, undefined);
+  assert.equal("profile" in onlyAfter, false);
+
+  const reordered = parseItem("- [ ] `step-3` **Step 3** (after task-a,task-b, profile fast, urgent, web)", "Ready", "agent")!;
+  assert.deepEqual(reordered.after, ["task-a", "task-b"]);
+  assert.equal(reordered.profile, "fast");
+  assert.equal(reordered.project, "web");
+  assert.equal(reordered.urgent, true);
+
+  // An id named `urgent` inside comma-joined `after` stays in `after`, while `, urgent` sets the urgent flag
+  const afterUrgentId = parseItem("- [ ] `step-4` **Step 4** (after task-a,urgent)", "Ready", "agent")!;
+  assert.deepEqual(afterUrgentId.after, ["task-a", "urgent"]);
+  assert.equal(afterUrgentId.urgent, false);
+  const afterPlusUrgentFlag = parseItem("- [ ] `step-5` **Step 5** (after task-a, urgent)", "Ready", "agent")!;
+  assert.deepEqual(afterPlusUrgentFlag.after, ["task-a"]);
+  assert.equal(afterPlusUrgentFlag.urgent, true);
+
+  // formatItem sanitizes parens, commas, and whitespace inside after/profile
+  const sanitized = formatItem({
+    id: "safe",
+    title: "Safe",
+    done: false,
+    urgent: false,
+    after: ["task-a", "bad (id),x"],
+    profile: "deep\n(v2), ",
+  });
+  assert.equal(sanitized, "- [ ] `safe` **Safe** (after task-a,badidx, profile deep v2)");
+});
+
+test("validateHubAnswer enforces hub config, bounds, decision state, duplicates, and device sanitization", () => {
+  const items: HubItem[] = [
+    { id: "pick-db", title: "Pick DB", done: false, lane: "Decisions", file: "owner", urgent: false },
+    { id: "closed-q", title: "Closed", done: true, lane: "Decisions", file: "owner", urgent: false },
+    { id: "setup-dns", title: "Setup DNS", done: false, lane: "Setup", file: "owner", urgent: false },
+    { id: "agent-task", title: "Agent task", done: false, lane: "Ready", file: "agent", urgent: false },
+  ];
+  const now = new Date("2026-12-09T15:00:00.000Z");
+
+  assert.equal(validateHubAnswer({ dir: undefined, items, answers: [], id: "pick-db", answer: "SQLite" }).ok, false);
+  const noHub = validateHubAnswer({ dir: undefined, items, answers: [], id: "pick-db", answer: "SQLite" });
+  assert.equal(noHub.ok ? "" : noHub.code, "no_hub");
+
+  for (const bad of [{ id: "", answer: "ok" }, { id: "pick-db", answer: "   " }, { id: "pick-db", answer: "x".repeat(4001) }]) {
+    const r = validateHubAnswer({ dir: "/tmp/hub", items, answers: [], ...bad });
+    assert.equal(r.ok ? "" : r.code, "bad_input");
+  }
+
+  const missing = validateHubAnswer({ dir: "/tmp/hub", items, answers: [], id: "nope", answer: "ok" });
+  assert.equal(missing.ok ? "" : missing.code, "not_found");
+
+  for (const id of ["closed-q", "setup-dns", "agent-task"]) {
+    const r = validateHubAnswer({ dir: "/tmp/hub", items, answers: [], id, answer: "ok" });
+    assert.equal(r.ok ? "" : r.code, "not_decision", id);
+  }
+
+  const ok = validateHubAnswer({
+    dir: "/tmp/hub",
+    items,
+    answers: [],
+    id: "pick-db",
+    answer: "  Use SQLite  ",
+    device: "  term\n1  ",
+    defaultDevice: "cli",
+    now,
+  });
+  assert.equal(ok.ok, true);
+  if (ok.ok) {
+    assert.deepEqual(ok.entry, { id: "pick-db", answer: "Use SQLite", time: "2026-12-09T15:00:00.000Z", device: "term 1" });
+  }
+
+  const fallback = validateHubAnswer({ dir: "/tmp/hub", items, answers: [], id: "pick-db", answer: "SQLite", defaultDevice: "cli", now });
+  assert.equal(fallback.ok && fallback.entry.device, "cli");
+
+  const dup = validateHubAnswer({
+    dir: "/tmp/hub",
+    items,
+    answers: [{ id: "pick-db", answer: "SQLite", time: "2026-12-09T14:00:00.000Z", device: "local" }],
+    id: "pick-db",
+    answer: "Postgres",
+  });
+  assert.equal(dup.ok ? "" : dup.code, "already_answered");
 });

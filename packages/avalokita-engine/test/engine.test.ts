@@ -1075,8 +1075,8 @@ test("server hub: close() while poll awaits idle() does not re-open hubWatcher o
 });
 
 test("process identity: rejects EPERM, non-claude/node processes, and reused PIDs", () => {
+  const lstart = "Thu Dec 10 03:00:00 2026";
   const startedMs = Date.parse(`${lstart} GMT`); // the probe stands in for `ps` run with TZ=UTC
-  const startedMs = Date.parse(lstart);
   const okProbe = { kill0: () => {}, ps: () => `${lstart} /opt/homebrew/bin/claude\n` };
 
   assert.equal(isClaudeProcessAlive(process.pid, { startedAt: startedMs }, okProbe), true);

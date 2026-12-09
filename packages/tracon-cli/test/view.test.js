@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountLines, alertLines, flightRow, heldLines, ruleAnswerLines, summary, traceLine, usesLine } from "../src/view.js";
+import { accountLines, alertLines, flightRow, heldLines, hubPaneLines, hubStatusLines, ruleAnswerLines, summary, traceLine, usesLine } from "../src/view.js";
 
 const flight = (over) => ({ flightCallsign: "CL-A", accountTier: "pro_20", runtime: "claude-code", cwd: "/p", flightState: "cruising", fuelMetrics: { totalTokens: 1500, burnRatePerMin: 20 }, ...over });
 
@@ -111,4 +111,45 @@ test("accountLines, alertLines with decisions, and ruleAnswerLines format status
     ]),
     ["RULE DENY: CL-A Bash — No rm -rf (^rm)", "RULE TERMINAL: CL-B Write (/etc)"],
   );
+});
+
+test("hubStatusLines and hubPaneLines render lane counts, urgent, decisions, remaining lanes, hint, and strip control bytes", () => {
+  assert.deepEqual(hubStatusLines(undefined), []);
+  assert.deepEqual(hubStatusLines({ items: [], projects: [], pending: {}, answers: [] }), []);
+
+  const hub = {
+    dir: "/tmp/hub",
+    projects: [],
+    pending: {},
+    items: [
+      { id: "fix-ci", title: "Fix CI\x1b[2K", done: false, lane: "Urgent", file: "owner", project: "api", due: "2026-12-10", urgent: false },
+      { id: "pick-db", title: "Pick DB", done: false, lane: "Decisions", file: "owner", project: "api", urgent: false },
+      { id: "pick-auth", title: "Pick auth", done: false, lane: "Decisions", file: "owner", urgent: true },
+      { id: "setup-dns", title: "Point DNS", done: false, lane: "Setup", file: "owner", project: "web", urgent: false },
+      { id: "ship-docs", title: "Write docs", done: false, lane: "Ready", file: "agent", project: "api", urgent: false },
+    ],
+    answers: [{ id: "pick-db", answer: "SQLite\r\n", time: "2026-12-09T10:00:00Z", device: "cli" }],
+  };
+
+  const lines = hubStatusLines(hub, "2026-12-09");
+  const raw = /[\x00-\x1f\x7f-\x9f]/;
+  for (const l of lines) assert.doesNotMatch(l, raw, JSON.stringify(l));
+  assert.equal(lines[0], "HUB: /tmp/hub");
+  assert.equal(lines[1], "OWNER: Urgent 2 | Decisions 2 | Setup 1 | Review 0");
+  assert.equal(lines[2], "AGENT: Ready 1 | Needs go 0 | Together 0 | Waiting on owner 0");
+  assert.ok(lines.some((l) => l.includes("! fix-ci") && l.includes("api, due 2026-12-10")));
+  assert.ok(lines.some((l) => l.includes("? pick-db") && l.includes("[answered: SQLite··]")));
+  assert.ok(lines.some((l) => l.includes("? pick-auth") && l.includes("[pending]")));
+
+  const paneFull = hubPaneLines(hub, { today: "2026-12-09" });
+  for (const { t } of paneFull) assert.doesNotMatch(t, raw, JSON.stringify(t));
+  assert.ok(paneFull.some(({ t }) => t.includes("Setup (1):")));
+  assert.ok(paneFull.some(({ t }) => t.includes("setup-dns")));
+  assert.ok(paneFull.some(({ t }) => t.includes("Ready (1):")));
+  assert.ok(paneFull.some(({ t }) => t.includes('tracon hub answer <id> "<text>"')));
+
+  // Constrained height keeps the hint line visible at the bottom
+  const paneCompact = hubPaneLines(hub, { today: "2026-12-09", maxLines: 10 });
+  assert.equal(paneCompact.length, 10);
+  assert.match(paneCompact.at(-1).t, /tracon hub answer <id> "<text>"/);
 });

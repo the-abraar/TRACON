@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -573,4 +574,269 @@ test("CLI: hub list --json outputs open items and rejects bad flags with exit 2"
     env: { ...envClean, TRACON_HUB: join(tmp, "does-not-exist-hub") },
   });
   assert.equal(missingHub.status, 3);
+});
+
+test("addItem, updateItem, and MCP hub_add/hub_update support after (array or string) and profile", async () => {
+  const hub = join(tmp, "h-after");
+  initHub(hub, git);
+
+  const a1 = addItem(hub, { lane: "Ready", id: "step-a", title: "Step A", project: "app", after: ["prep-1", "prep-2"], profile: "fast" });
+  assert.deepEqual(a1.after, ["prep-1", "prep-2"]);
+  assert.equal(a1.profile, "fast");
+  assert.match(read(hub, "AGENT_WORKS.md"), /\(app, after prep-1,prep-2, profile fast\)/);
+
+  const a2 = addItem(hub, { lane: "Ready", id: "step-b", title: "Step B", after: "step-a, prep-2", profile: "deep" });
+  assert.deepEqual(a2.after, ["step-a", "prep-2"]);
+  assert.equal(a2.profile, "deep");
+
+  // Preserved on lane move; cleared when empty
+  const moved = updateItem(hub, "step-a", { lane: "Together" });
+  assert.deepEqual(moved.after, ["prep-1", "prep-2"]);
+  assert.equal(moved.profile, "fast");
+  const cleared = updateItem(hub, "step-a", { after: "", profile: "" });
+  assert.equal("after" in cleared, false);
+  assert.equal("profile" in cleared, false);
+  assert.doesNotMatch(read(hub, "AGENT_WORKS.md"), /`step-a`.*\((?:after|profile)/);
+
+  // Invalid after / profile rejected
+  assert.throws(() => addItem(hub, { lane: "Ready", title: "Bad", after: ["bad id"] }), /invalid after id/);
+  assert.throws(() => addItem(hub, { lane: "Ready", title: "Bad2", profile: "a,b" }), /invalid profile/);
+
+  // MCP hub_add and hub_update round-trip
+  const bin = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const child = spawn(process.execPath, [bin, "mcp"], { env: { ...process.env, TRACON_STATE: join(tmp, "h-after-state"), TRACON_HUB: hub } });
+  const msgs = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "hub_add", arguments: { lane: "Ready", id: "mcp-task", title: "MCP task", after: ["step-b"], profile: "standard" } } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "hub_update", arguments: { id: "mcp-task", after: "step-a,step-b", profile: "deep" } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "hub_list", arguments: { lane: "Ready" } } },
+  ];
+  child.stdin.end(msgs.map((m) => JSON.stringify(m)).join("\n") + "\n");
+  let out = "";
+  for await (const c of child.stdout) out += c;
+  const replies = out.trim().split("\n").map((l) => JSON.parse(l));
+  const added = JSON.parse(replies[1].result.content[0].text);
+  assert.deepEqual(added.after, ["step-b"]);
+  assert.equal(added.profile, "standard");
+  const updated = JSON.parse(replies[2].result.content[0].text);
+  assert.deepEqual(updated.after, ["step-a", "step-b"]);
+  assert.equal(updated.profile, "deep");
+  const listed = JSON.parse(replies[3].result.content[0].text);
+  const found = listed.find((i) => i.id === "mcp-task");
+  assert.deepEqual(found.after, ["step-a", "step-b"]);
+  assert.equal(found.profile, "deep");
+});
+
+test("CLI: tracon hub add|move|done flag parsing, --json, and deterministic exit codes", () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-amd-home");
+  const hub = join(tmp, "cli-amd-hub");
+  const stateDir = join(tmp, "cli-amd-state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  initHub(hub, git);
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+
+  const envWithHub = { ...process.env, HOME: home, TRACON_STATE: stateDir, TRACON_HUB: hub };
+  const run = (args, customEnv = envWithHub) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: customEnv });
+
+  // Boolean flags (--urgent, --json) before/between positional args must NOT consume positionals
+  const added = run([
+    "hub", "add", "--urgent", "Ready", "--json", "Ship auth flow",
+    "--project", "web", "--due", "2026-12-25", "--id", "ship-auth",
+    "--after", "init-db,setup-oauth", "--profile", "deep", "--detail", "needs tests",
+  ]);
+  assert.equal(added.status, 0, added.stderr);
+  const addedJson = JSON.parse(added.stdout);
+  assert.equal(addedJson.ok, true);
+  assert.equal(addedJson.item.id, "ship-auth");
+  assert.equal(addedJson.item.lane, "Ready");
+  assert.equal(addedJson.item.title, "Ship auth flow");
+  assert.equal(addedJson.item.urgent, true);
+  assert.equal(addedJson.item.project, "web");
+  assert.equal(addedJson.item.due, "2026-12-25");
+  assert.deepEqual(addedJson.item.after, ["init-db", "setup-oauth"]);
+  assert.equal(addedJson.item.profile, "deep");
+  assert.equal(addedJson.item.detail, "needs tests");
+
+  // Move across files (agent -> owner)
+  const moved = run(["hub", "move", "--json", "ship-auth", "Review"]);
+  assert.equal(moved.status, 0, moved.stderr);
+  const movedJson = JSON.parse(moved.stdout);
+  assert.equal(movedJson.ok, true);
+  assert.equal(movedJson.item.lane, "Review");
+  assert.equal(movedJson.item.file, "owner");
+
+  // Done logs the item and takes it off OWNER_WORKS.md
+  const done = run(["hub", "done", "ship-auth", "--note", "merged locally", "--json"]);
+  assert.equal(done.status, 0, done.stderr);
+  const doneJson = JSON.parse(done.stdout);
+  assert.equal(doneJson.ok, true);
+  assert.equal(doneJson.item.logged, true);
+  assert.match(read(hub, "LOG.md"), /`ship-auth` \*\*Ship auth flow\*\* \(web, due 2026-12-25, urgent, after init-db,setup-oauth, profile deep\): merged locally/);
+
+  // Exit code 4: wrong state (already done on done & move, duplicate id on add)
+  assert.equal(run(["hub", "done", "ship-auth"]).status, 4);
+  assert.equal(run(["hub", "move", "ship-auth", "Ready"]).status, 4);
+  assert.equal(run(["hub", "add", "Ready", "Dup", "--id", "ship-auth"]).status, 4);
+
+  // Exit code 3: not found (missing item id, or unconfigured hub)
+  assert.equal(run(["hub", "done", "does-not-exist"]).status, 3);
+  assert.equal(run(["hub", "move", "does-not-exist", "Ready"]).status, 3);
+  const noHubEnv = { ...process.env, HOME: home, TRACON_STATE: join(tmp, "cli-nohub-state") };
+  delete noHubEnv.TRACON_HUB;
+  assert.equal(run(["hub", "add", "Ready", "No hub"], noHubEnv).status, 3);
+  assert.equal(run(["hub", "done", "x"], noHubEnv).status, 3);
+
+  // Exit code 2: usage / bad args / unknown lane / invalid id / invalid due / unknown flag
+  assert.equal(run(["hub", "add", "Ready"]).status, 2);
+  assert.equal(run(["hub", "add", "Someday", "Bad lane"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Bad id", "--id", "BAD_ID"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Bad due", "--due", "2026-02-30"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Bad flag", "--bogus"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Missing val", "--project", "--bogus"]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Empty val", "--project", ""]).status, 2);
+  assert.equal(run(["hub", "add", "Ready", "Empty eq", "--project="]).status, 2);
+  const literalJsonTitle = run(["hub", "add", "Ready", "--", "--json"]);
+  assert.equal(literalJsonTitle.status, 0, literalJsonTitle.stderr);
+  assert.match(literalJsonTitle.stdout, /^Added /);
+  assert.equal(run(["hub", "done"]).status, 2);
+  assert.equal(run(["hub", "move", "ship-auth"]).status, 2);
+  assert.equal(run(["hub", "move", "ship-auth", "NoLane"]).status, 2);
+});
+
+test("CLI: tracon hub answer validates decisions, writes hub-answers.jsonl via State, and returns deterministic exit codes", () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-ans-home");
+  const hub = join(tmp, "cli-ans-hub");
+  const stateDir = join(tmp, "cli-ans-state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  initHub(hub, git);
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+
+  addItem(hub, { lane: "Decisions", id: "pick-cache", title: "Pick cache", project: "app" });
+  addItem(hub, { lane: "Setup", id: "dns-setup", title: "Point DNS", project: "app" });
+  addItem(hub, { lane: "Ready", id: "write-tests", title: "Write tests", project: "app" });
+
+  const envWithHub = { ...process.env, HOME: home, TRACON_STATE: stateDir, TRACON_HUB: hub };
+  const run = (args, customEnv = envWithHub) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: customEnv });
+
+  // Exit 2: bad usage / empty / > 4000 chars
+  assert.equal(run(["hub", "answer"]).status, 2);
+  assert.equal(run(["hub", "answer", "pick-cache"]).status, 2);
+  assert.equal(run(["hub", "answer", "pick-cache", "   "]).status, 2);
+  assert.equal(run(["hub", "answer", "pick-cache", "a".repeat(4001)]).status, 2);
+
+  // Exit 3: no hub or missing item id
+  const noHubEnv = { ...process.env, HOME: home, TRACON_STATE: join(tmp, "cli-ans-nohub") };
+  delete noHubEnv.TRACON_HUB;
+  assert.equal(run(["hub", "answer", "pick-cache", "Redis"], noHubEnv).status, 3);
+  assert.equal(run(["hub", "answer", "unknown-id", "Redis"]).status, 3);
+
+  // Exit 4: wrong state (not an open Decision)
+  assert.equal(run(["hub", "answer", "dns-setup", "Done"]).status, 4);
+  assert.equal(run(["hub", "answer", "write-tests", "Go"]).status, 4);
+
+  // Exit 0: valid answer with --device and --json
+  const res = run(["hub", "answer", "--json", "pick-cache", "Use Redis", "--device", "mac-cli"]);
+  assert.equal(res.status, 0, res.stderr);
+  const body = JSON.parse(res.stdout);
+  assert.equal(body.ok, true);
+  assert.equal(body.entry.id, "pick-cache");
+  assert.equal(body.entry.answer, "Use Redis");
+  assert.equal(body.entry.device, "mac-cli");
+  const written = readFileSync(join(stateDir, "hub-answers.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(written.length, 1);
+  assert.equal(written[0].id, "pick-cache");
+
+  // Exit 4: already answered
+  assert.equal(run(["hub", "answer", "pick-cache", "Memcached"]).status, 4);
+
+  // Default device is "cli" when --device is omitted
+  addItem(hub, { lane: "Decisions", id: "pick-license", title: "Pick license" });
+  const def = run(["hub", "answer", "pick-license", "Apache-2.0", "--json"]);
+  assert.equal(def.status, 0, def.stderr);
+  assert.equal(JSON.parse(def.stdout).entry.device, "cli");
+});
+
+test("CLI: tracon status prints hub block with running engine, falls back when engine is down, and exits non-zero when neither exists", async () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-status-home");
+  const hub = join(tmp, "cli-status-hub");
+  const stateDir = join(tmp, "cli-status-state");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  initHub(hub, git);
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+  addItem(hub, { lane: "Urgent", id: "fix-prod", title: "Fix prod", project: "api", due: "2026-12-10" });
+  addItem(hub, { lane: "Decisions", id: "pick-ci", title: "Pick CI", project: "api" });
+
+  // Answer one decision via CLI so fallback reads hub-answers.jsonl
+  const baseEnv = { ...process.env, HOME: home, TRACON_STATE: stateDir, TRACON_HUB: hub };
+  assert.equal(spawnSync(process.execPath, [cli, "hub", "answer", "pick-ci", "GitHub Actions"], { encoding: "utf8", env: baseEnv }).status, 0);
+
+  // Pick a guaranteed-free port so no real engine is listening
+  const probe = createServer();
+  await new Promise((ok) => probe.listen(0, "127.0.0.1", ok));
+  const unusedPort = probe.address().port;
+  await new Promise((ok) => probe.close(ok));
+
+  // 1) Engine down + hub configured -> exits 0 with note + hub block
+  const downWithHub = spawnSync(process.execPath, [cli, "status"], {
+    encoding: "utf8",
+    env: { ...baseEnv, TRACON_PORT: String(unusedPort) },
+  });
+  assert.equal(downWithHub.status, 0, downWithHub.stderr);
+  assert.match(downWithHub.stdout, /not running/);
+  assert.match(downWithHub.stdout, /OWNER: Urgent 1 \| Decisions 1 \| Setup 0 \| Review 0/);
+  assert.match(downWithHub.stdout, /! fix-prod\s+Fix prod \(api, due 2026-12-10\)/);
+  assert.match(downWithHub.stdout, /\? pick-ci\s+Pick CI \(api\)\s+\[answered: GitHub Actions\]/);
+
+  // 2) Engine down + no hub configured -> exits 1
+  const noHubEnv = { ...process.env, HOME: home, TRACON_STATE: join(tmp, "cli-status-nohub"), TRACON_PORT: String(unusedPort) };
+  delete noHubEnv.TRACON_HUB;
+  const downNoHub = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", env: noHubEnv });
+  assert.equal(downNoHub.status, 4);
+  assert.match(downNoHub.stderr, /No engine on/);
+
+  // 3) Engine running -> prints flights + hub block from Snapshot.hub
+  const mockSnap = {
+    flights: [{
+      flightCallsign: "CL-DEMO",
+      accountTier: "pro_20",
+      runtime: "claude-code",
+      cwd: "/tmp/api",
+      flightState: "cruising",
+      fuelMetrics: { totalTokens: 1200, burnRatePerMin: 10 },
+    }],
+    decisions: [],
+    hub: readHub(hub),
+  };
+  mockSnap.hub = { dir: hub, items: mockSnap.hub.items, projects: [], pending: {}, answers: [{ id: "pick-ci", answer: "GitHub Actions", time: "2026-12-09T10:00:00Z", device: "cli" }] };
+  const mockServer = createServer((req, res) => {
+    if (req.url === "/api/flights") res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(mockSnap));
+    else res.writeHead(404).end();
+  });
+  await new Promise((ok) => mockServer.listen(0, "127.0.0.1", ok));
+  try {
+    const live = await new Promise((ok, fail) => {
+      const child = spawn(process.execPath, [cli, "status"], {
+        env: { ...baseEnv, TRACON_PORT: String(mockServer.address().port) },
+      });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (c) => (stdout += c));
+      child.stderr.on("data", (c) => (stderr += c));
+      child.on("error", fail);
+      child.on("close", (status) => ok({ status, stdout, stderr }));
+    });
+    assert.equal(live.status, 0, live.stderr);
+    assert.match(live.stdout, /TRACON ATC \| FLIGHTS: 1/);
+    assert.match(live.stdout, /CL-DEMO/);
+    assert.match(live.stdout, /HUB: /);
+    assert.match(live.stdout, /! fix-prod/);
+    assert.match(live.stdout, /\? pick-ci.*\[answered: GitHub Actions\]/);
+  } finally {
+    mockServer.close();
+  }
 });

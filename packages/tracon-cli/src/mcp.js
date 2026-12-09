@@ -12,6 +12,11 @@ const item = {
   project: str("Project name, as in projects.json"),
   due: str("YYYY-MM-DD", { pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
   urgent: { type: "boolean" },
+  after: {
+    description: "Dependency item ids (array of ids or comma-separated string)",
+    oneOf: [{ type: "array", items: str("Item id") }, str("Comma-separated item ids")],
+  },
+  profile: str("Execution profile name"),
   detail: str("One line: why, or the next step"),
 };
 
