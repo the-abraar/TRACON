@@ -256,7 +256,7 @@ const defaultSyncProbe = {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 2000,
-        env: { ...process.env, LC_ALL: "C" },
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, // UTC: Claude Code writes procStart in UTC
       });
     } catch {
       return undefined;
@@ -286,7 +286,7 @@ export const defaultIsAlive = (pid, startedAt, probe = defaultSyncProbe) => {
   if (!info || !SYNC_COMMANDS.has(info.comm)) return false;
   if (startedAt !== undefined && startedAt !== null) {
     const startedMs = typeof startedAt === "number" ? startedAt : Date.parse(String(startedAt));
-    const procMs = Date.parse(info.lstart);
+    const procMs = Date.parse(`${info.lstart} GMT`); // ps runs with TZ=UTC
     if (Number.isFinite(startedMs) && (!Number.isFinite(procMs) || procMs - startedMs > SYNC_PID_TOLERANCE_MS)) return false;
   }
   return true;

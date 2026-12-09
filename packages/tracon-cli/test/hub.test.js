@@ -503,7 +503,7 @@ test("CLI: TRACON_HUB_SYNCING=1 short-circuits capture/nudge, and hub sync --due
 
 test("defaultIsAlive and acquireSyncLock reject EPERM, non-node/tracon processes, and reused PIDs", () => {
   const lstart = "Thu Dec 10 03:00:00 2026";
-  const lstartMs = Date.parse(lstart);
+  const lstartMs = Date.parse(`${lstart} GMT`); // the probe stands in for `ps` run with TZ=UTC
   const okProbe = { kill0: () => {}, ps: () => `${lstart} /usr/local/bin/node\n` };
 
   assert.equal(defaultIsAlive(123, new Date(lstartMs).toISOString(), okProbe), true);

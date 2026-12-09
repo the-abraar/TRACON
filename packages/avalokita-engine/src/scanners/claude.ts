@@ -88,7 +88,7 @@ const defaultProbe: Required<ProcessProbe> = {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 2000,
-        env: { ...process.env, LC_ALL: "C" },
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, // UTC: Claude Code writes procStart in UTC
       });
     } catch {
       return undefined;
@@ -135,7 +135,7 @@ export function isClaudeProcessAlive(pid: number, meta?: ProcessMeta, probe?: Pr
 
   const startedMs = parseTimestamp(meta?.startedAt);
   if (Number.isFinite(startedMs)) {
-    const procMs = Date.parse(info.lstart);
+    const procMs = Date.parse(`${info.lstart} GMT`); // ps runs with TZ=UTC
     return Number.isFinite(procMs) && Math.abs(procMs - startedMs) <= CLAUDE_STARTED_TOLERANCE_MS;
   }
   return true;

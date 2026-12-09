@@ -1075,13 +1075,18 @@ test("server hub: close() while poll awaits idle() does not re-open hubWatcher o
 });
 
 test("process identity: rejects EPERM, non-claude/node processes, and reused PIDs", () => {
-  const lstart = "Thu Dec 10 03:00:00 2026";
+  const startedMs = Date.parse(`${lstart} GMT`); // the probe stands in for `ps` run with TZ=UTC
   const startedMs = Date.parse(lstart);
   const okProbe = { kill0: () => {}, ps: () => `${lstart} /opt/homebrew/bin/claude\n` };
 
   assert.equal(isClaudeProcessAlive(process.pid, { startedAt: startedMs }, okProbe), true);
   assert.equal(isClaudeProcessAlive(process.pid, { procStart: "Thu  Dec 10 03:00:00 2026" }, okProbe), true);
   assert.equal(isClaudeProcessAlive(process.pid, { startedAt: startedMs }, { kill0: () => {}, ps: () => `${lstart} node\n` }), true);
+
+  // Real sessions/<pid>.json shape: procStart in UTC with a space-padded day, as `ps` prints it under TZ=UTC
+  const utcProbe = { kill0: () => {}, ps: () => "Wed Dec  9 18:19:48 2026     claude\n" };
+  assert.equal(isClaudeProcessAlive(1234, { startedAt: Date.parse("2026-12-09T18:19:51.333Z"), procStart: "Wed Dec  9 18:19:48 2026" }, utcProbe), true);
+  assert.equal(isClaudeProcessAlive(1234, { startedAt: Date.parse("2026-12-09T18:19:51.333Z") }, utcProbe), true);
 
   // EPERM is never treated as alive
   const epermProbe = {
