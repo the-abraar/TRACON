@@ -9,9 +9,25 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
-import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
+import { alertLines, accountLines, flightRow, HEAD, heldLines, row, ruleAnswerLines, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|sync --due [--dry-run] | mcp";
+const EXIT = {
+  OK: 0,
+  ERROR: 1,
+  USAGE: 2,
+  NOT_FOUND: 3,
+  WRONG_STATE: 4,
+  REFUSED: 5,
+};
+
+function die(code, msg, asJson = false) {
+  console.error(asJson ? JSON.stringify({ error: msg, code }) : msg);
+  process.exit(code);
+}
+
+const statusExit = (status) => (status === 404 ? EXIT.NOT_FOUND : status === 409 ? EXIT.WRONG_STATE : status === 403 ? EXIT.REFUSED : EXIT.ERROR);
+
+const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status [--json] | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list [--json]|sync --due [--dry-run] | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -39,12 +55,13 @@ const self = async () => {
   return uiFiles ? [onPath("tracon", PATH, process.execPath)] : [onPath("node", PATH, process.execPath), fileURLToPath(import.meta.url)];
 };
 
-async function snapshot() {
+async function snapshot(asJson = false) {
   try {
-    return await (await fetch(`${base}/api/flights`)).json();
+    const res = await fetch(`${base}/api/flights`);
+    if (!res.ok) die(statusExit(res.status), `Engine on :${port} returned ${res.status}`, asJson);
+    return await res.json();
   } catch {
-    console.error(`No engine on :${port}. Run: tracon start`);
-    process.exit(1);
+    die(EXIT.WRONG_STATE, `No engine on :${port}. Run: tracon start`, asJson);
   }
 }
 
@@ -94,32 +111,43 @@ if (cmd === "hook") {
   }
   process.stdout.write(out);
 } else if (cmd === "setup") {
+  if (flags.some((f) => f !== "--dry-run")) die(EXIT.USAGE, USAGE);
   const { setup } = await import("../src/setup.js");
   try {
     await setup({ home: homedir(), env: process.env, dryRun: flags.includes("--dry-run"), program: await self() });
   } catch (e) {
     if (!e?.reported) console.error(`tracon setup: ${e.message}`);
-    process.exit(1);
+    process.exit(EXIT.ERROR);
   }
 } else if (cmd === "start") {
+  if (flags.some((f) => f !== "--no-open")) die(EXIT.USAGE, USAGE);
   const { url, remoteUrl } = await host();
   console.log(`Avalokita Engine watching the airspace. Flight Deck: ${url}  (ws: ${url.replace("http", "ws")}/ws)`);
   console.log(`Paired devices: ${remoteUrl} (publish it with tailscale serve; see: tracon pair)`);
   if (!flags.includes("--no-open")) openUrl(url);
 } else if (cmd === "tui") {
-  if (!process.stdin.isTTY) {
-    console.error("tracon tui needs a terminal. Use: tracon status");
-    process.exit(1);
-  }
+  if (!process.stdin.isTTY) die(EXIT.WRONG_STATE, "tracon tui needs a terminal. Use: tracon status");
   // reuse a running engine, else host one in this process
   if (!(await fetch(`${base}/api/flights`).then(() => true, () => false))) await host();
   (await import("../src/tui.js")).runTui(base);
 } else if (cmd === "status") {
-  const { flights, decisions } = await snapshot();
-  console.log(summary(flights));
-  console.log(row(...HEAD));
-  for (const f of flights) for (const line of [flightRow(f), usesLine(f)]) if (line) console.log(line);
-  for (const line of [...alertLines(flights), ...heldLines(decisions)]) console.log(line);
+  const asJson = flags.includes("--json");
+  if (flags.some((f) => f !== "--json")) die(EXIT.USAGE, USAGE, asJson);
+  const snap = await snapshot(asJson);
+  if (asJson) {
+    console.log(JSON.stringify(snap, null, 2));
+  } else {
+    const { flights = [], accounts = [], decisions = [], away, ruleAnswers = [] } = snap;
+    console.log(summary(flights));
+    console.log(row(...HEAD));
+    for (const f of flights) for (const line of [flightRow(f), usesLine(f)]) if (line) console.log(line);
+    for (const line of accountLines(accounts)) console.log(line);
+    for (const line of [
+      ...alertLines(flights, decisions, away?.away),
+      ...heldLines(decisions, Date.now(), away?.away),
+      ...ruleAnswerLines(ruleAnswers),
+    ]) console.log(line);
+  }
 } else if (cmd === "doctor") {
   const { doctor } = await import("../src/doctor.js");
   const run = (bin, ...args) => {
@@ -131,28 +159,27 @@ if (cmd === "hook") {
   };
   const lines = await doctor({ home: homedir(), env: process.env, uid: process.getuid(), run, tailscale, here: uiFiles ? undefined : fileURLToPath(import.meta.url) });
   for (const l of lines) console.log(l);
-  process.exitCode = lines.some((l) => l.startsWith("FAIL")) ? 1 : 0;
+  process.exitCode = lines.some((l) => l.startsWith("FAIL")) ? EXIT.ERROR : EXIT.OK;
 } else if (cmd === "weekly") {
   const { weekly } = await import("../src/weekly.js");
   const opt = (name) => flags.flatMap((f, i) => (f === name && flags[i + 1] ? [flags[i + 1]] : []));
   const days = Number(opt("--days")[0] ?? 7);
-  if (!(days > 0)) (console.error(USAGE), process.exit(2));
+  if (!(days > 0)) die(EXIT.USAGE, USAGE);
   const logFile = opt("--log").map((f) => resolve(f))[0];
   for (const l of weekly({ home: homedir(), days, env: process.env, logFile, skip: opt("--skip").map((f) => resolve(f)), git })) console.log(l);
-} else if (cmd === "away" && ["auto", "on", "off"].includes(flags[0])) {
+} else if (cmd === "away") {
+  if (flags.length !== 1 || !["auto", "on", "off"].includes(flags[0])) die(EXIT.USAGE, USAGE);
   // over the engine's socket, never TCP: whoever holds the port must not get the secret
   const st = await state();
   const res = await postSocket(st.sock, st.secret(), "/api/away", JSON.stringify({ mode: flags[0] }));
-  if (!res) (console.error(`No engine on ${st.sock}. Run: tracon start`), process.exit(1));
+  if (!res) die(EXIT.WRONG_STATE, `No engine on ${st.sock}. Run: tracon start`);
   const r = JSON.parse(res.text);
-  if (!r.mode) (console.error(`The engine refused: ${r.error}`), process.exit(1));
+  if (!r.mode) die(statusExit(res.status), `The engine refused: ${r.error}`);
   console.log(`away mode: ${r.mode} (${r.away ? "away: questions and plans wait for your devices" : "at the Mac: the terminal asks"})`);
 } else if (cmd === "pair") {
+  if (flags.some((f) => f !== "--rotate")) die(EXIT.USAGE, USAGE);
   const status = tailscale("status", "--json");
-  if (!status) {
-    console.error("Tailscale is not installed or not running. Install it on this Mac and on each device (https://tailscale.com/download), sign in to the same tailnet, then run tracon pair again.");
-    process.exit(1);
-  }
+  if (!status) die(EXIT.WRONG_STATE, "Tailscale is not installed or not running. Install it on this Mac and on each device (https://tailscale.com/download), sign in to the same tailnet, then run tracon pair again.");
   const st = await state();
   const token = flags.includes("--rotate") || !st.token() ? st.rotateToken() : st.token();
   if (flags.includes("--rotate")) console.log("New device token: every paired device has to pair again.");
@@ -163,7 +190,8 @@ if (cmd === "hook") {
   console.log(`Open this on each device, then Share > Add to Home Screen (iPhone) or Install app (Android/desktop):\n  ${link}\n`);
   (await import("qrcode-terminal")).default.generate(link, { small: true });
   console.log("Anyone with this link can answer your sessions' prompts. Rotate it with: tracon pair --rotate");
-} else if (cmd === "hooks" && ["install", "uninstall"].includes(flags[0])) {
+} else if (cmd === "hooks") {
+  if (flags.length !== 1 || !["install", "uninstall"].includes(flags[0])) die(EXIT.USAGE, USAGE);
   const { claudeProfiles } = await import("../../avalokita-engine/src/scanners/claude.ts");
   const dirs = claudeProfiles(homedir()).map((p) => p.dir);
   const st = await state();
@@ -174,11 +202,13 @@ if (cmd === "hook") {
   if (install) st.rotateSecret(); // a secret copied from an older install (or older settings.json) stops working
   for (const line of applyHooks(dirs, install ? hookCommand(await self(), env) : undefined, backups)) console.log(line);
   if (install) console.log(`Backups of changed files: ${backups}. New sessions send held prompts to the engine; restart running sessions to be sure they do. The local secret was rotated: reload open Flight Deck pages.`);
-} else if (cmd === "secret" && flags[0] === "rotate") {
+} else if (cmd === "secret") {
+  if (flags.length !== 1 || flags[0] !== "rotate") die(EXIT.USAGE, USAGE);
   (await state()).rotateSecret();
   console.log("New local secret: the old one no longer works. Reload open Flight Deck pages; the hooks and the CLI read the new one themselves.");
-} else if (cmd === "service" && ["install", "uninstall", "status"].includes(flags[0])) {
-  if (process.platform !== "darwin") (console.error("tracon service is macOS only (launchd)."), process.exit(1));
+} else if (cmd === "service") {
+  if (flags.length < 1 || !["install", "uninstall", "status"].includes(flags[0]) || flags.slice(1).some((f) => f !== "--dry-run")) die(EXIT.USAGE, USAGE);
+  if (process.platform !== "darwin") die(EXIT.WRONG_STATE, "tracon service is macOS only (launchd).");
   const { installService, serviceStatusLines, uninstallService } = await import("../src/service.js");
   const dryRun = flags.includes("--dry-run"); // prints what it would do; touches neither files nor launchd
   const home = homedir(), uid = process.getuid();
@@ -198,8 +228,7 @@ if (cmd === "hook") {
         dryRun,
       });
     } catch (e) {
-      console.error(e.message);
-      process.exit(1);
+      die(EXIT.ERROR, e.message);
     }
   }
 } else if (cmd === "mcp") {
@@ -222,10 +251,7 @@ if (cmd === "hook") {
   }
 } else if (cmd === "hub" && flags[0] === "sync") {
   const syncFlags = flags.slice(1);
-  if (!syncFlags.every((f) => f === "--due" || f === "--dry-run") || !syncFlags.includes("--due")) {
-    console.error(USAGE);
-    process.exit(2);
-  }
+  if (!syncFlags.every((f) => f === "--due" || f === "--dry-run") || !syncFlags.includes("--due")) die(EXIT.USAGE, USAGE);
   const st = await state();
   const fallbackDirs = ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".local", "bin")];
   const currentDirs = (process.env.PATH ?? "").split(":").filter(Boolean);
@@ -241,7 +267,7 @@ if (cmd === "hook") {
     env: { ...process.env, PATH: syncPath },
     dryRun: syncFlags.includes("--dry-run"),
   });
-  if (res.errors.length) process.exit(1);
+  if (res.errors.length) process.exit(EXIT.ERROR);
 } else if (cmd === "hub" && ["init", "register", "list"].includes(flags[0])) {
   const st = await state();
   const hub = await import("../src/hub.js");
@@ -252,27 +278,35 @@ if (cmd === "hook") {
     const made = hub.initHub(dir, git);
     st.setHubDir(dir);
     console.log(`Hub: ${dir}${made.length ? ` (made ${made.join(", ")})` : " (files already there, left alone)"}`);
-  } else {
+  } else if (flags[0] === "register") {
     const dir = st.hubDir();
-    if (!dir) (console.error("No hub yet. Run: tracon hub init [folder]"), process.exit(1));
-    if (flags[0] === "register") {
-      try {
-        const p = hub.register(dir, pos[0] ?? process.cwd(), { name: opt("--name"), cadence: opt("--cadence") });
-        console.log(`Registered ${p.name} (${p.path}), sync: ${p.cadence}`);
-      } catch (e) {
-        (console.error(`tracon: ${e.message}`), process.exit(1));
-      }
+    if (!dir) die(EXIT.NOT_FOUND, "No hub yet. Run: tracon hub init [folder]");
+    try {
+      const p = hub.register(dir, pos[0] ?? process.cwd(), { name: opt("--name"), cadence: opt("--cadence") });
+      console.log(`Registered ${p.name} (${p.path}), sync: ${p.cadence}`);
+    } catch (e) {
+      const code = /not a folder/i.test(e.message) ? EXIT.NOT_FOUND : /cadence/i.test(e.message) ? EXIT.USAGE : EXIT.ERROR;
+      die(code, `tracon: ${e.message}`);
+    }
+  } else {
+    const listFlags = flags.slice(1);
+    const asJson = listFlags.includes("--json");
+    if (listFlags.some((f) => f !== "--json")) die(EXIT.USAGE, USAGE, asJson);
+    const dir = st.hubDir();
+    if (!dir) die(EXIT.NOT_FOUND, "No hub yet. Run: tracon hub init [folder]", asJson);
+    const { readHub } = await import("../../avalokita-engine/src/hub.ts");
+    const { items, projects } = readHub(dir);
+    const open = items.filter((x) => !x.done);
+    if (asJson) {
+      console.log(JSON.stringify({ dir, items: open, projects }, null, 2));
     } else {
-      const { readHub } = await import("../../avalokita-engine/src/hub.ts");
-      const { items } = readHub(dir);
       for (const lane of [...new Set(items.map((i) => i.lane))]) {
         console.log(`\n${lane}`);
-        for (const i of items.filter((x) => x.lane === lane && !x.done)) console.log(`  ${i.urgent ? "!" : " "} ${i.id}  ${i.title}${i.project ? `  (${i.project}${i.due ? `, due ${i.due}` : ""})` : ""}`);
+        for (const i of open.filter((x) => x.lane === lane)) console.log(`  ${i.urgent ? "!" : " "} ${i.id}  ${i.title}${i.project ? `  (${i.project}${i.due ? `, due ${i.due}` : ""})` : ""}`);
       }
       if (!items.length) console.log(`No open items in ${dir}`);
     }
   }
 } else {
-  console.error(USAGE);
-  process.exit(2);
+  die(EXIT.USAGE, USAGE);
 }

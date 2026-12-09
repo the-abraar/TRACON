@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alertLines, flightRow, heldLines, summary, traceLine, usesLine } from "../src/view.js";
+import { accountLines, alertLines, flightRow, heldLines, ruleAnswerLines, summary, traceLine, usesLine } from "../src/view.js";
 
 const flight = (over) => ({ flightCallsign: "CL-A", accountTier: "pro_20", runtime: "claude-code", cwd: "/p", flightState: "cruising", fuelMetrics: { totalTokens: 1500, burnRatePerMin: 20 }, ...over });
 
@@ -23,7 +23,7 @@ test("flightRow and traceLine format counts and latency", () => {
   assert.equal(traceLine({ kind: "turn", label: "T1", start: 0 }), "T1  running");
 });
 
-test("heldLines names each held decision and how long it has waited", () => {
+test("heldLines names each held decision, what it waits on, and time left", () => {
   const d = { callsign: "CL-A", createdAt: 0 };
   assert.deepEqual(
     heldLines(
@@ -33,8 +33,17 @@ test("heldLines names each held decision and how long it has waited", () => {
         { ...d, kind: "permission", tool: "Bash", input: { command: "ls" } },
       ],
       120_000,
+      true,
     ),
-    ["HELD: CL-A question: Pick a color (2m)", "HELD: CL-A plan: plan approval (2m)", "HELD: CL-A permission: Bash ls (2m)"],
+    [
+      "HELD: CL-A question: Pick a color (2m, 56m left · waiting on phone answer)",
+      "HELD: CL-A plan: plan approval (2m, 56m left · waiting on phone answer)",
+      "HELD: CL-A permission: Bash ls (2m, 56m left · waiting on phone answer or terminal)",
+    ],
+  );
+  assert.deepEqual(
+    heldLines([{ ...d, kind: "question", input: { questions: [{ question: "Pick" }] } }], 0, false),
+    ["HELD: CL-A question: Pick (0m, 58m left · waiting on handing back to terminal)"],
   );
 });
 
@@ -43,7 +52,8 @@ test("agent-written text never reaches the terminal with raw control bytes", () 
   const raw = /[\x00-\x1f\x7f-\x9f]/;
   const f = flight({ flightState: "holding", cwd: evil, activeTool: { name: evil }, collisionWarning: { conflictingFlight: "B", sharedFile: evil } });
   const d = { callsign: "CL-A", createdAt: 0, kind: "permission", tool: "Bash", input: { command: evil } };
-  const lines = [flightRow(f), ...alertLines([f]), ...heldLines([d], 0), traceLine({ kind: "tool", label: evil, start: 0 })];
+  const ra = { time: "2026-12-09T00:00:00Z", callsign: "CL-A", tool: "Bash", action: "deny", why: evil, pattern: evil };
+  const lines = [flightRow(f), ...alertLines([f]), ...heldLines([d], 0), ...ruleAnswerLines([ra]), traceLine({ kind: "tool", label: evil, start: 0 })];
   for (const l of lines) assert.doesNotMatch(l, raw, JSON.stringify(l));
   assert.match(heldLines([d], 0)[0], /curl x\|sh··\[2Knpm test/);
 });
@@ -59,6 +69,46 @@ test("heldLines shows where a Grep or Glob reads and a call that runs outside th
       ],
       0,
     ),
-    ["HELD: CL-A permission: Grep BEGIN in /Users/o/.ssh (0m)", "HELD: CL-A permission: Glob **/* in cwd (0m)", "HELD: CL-A permission: Bash (outside sandbox) npm test (0m)"],
+    [
+      "HELD: CL-A permission: Grep BEGIN in /Users/o/.ssh (0m, 58m left · waiting on phone answer or terminal)",
+      "HELD: CL-A permission: Glob **/* in cwd (0m, 58m left · waiting on phone answer or terminal)",
+      "HELD: CL-A permission: Bash (outside sandbox) npm test (0m, 58m left · waiting on phone answer or terminal)",
+    ],
+  );
+});
+
+test("accountLines, alertLines with decisions, and ruleAnswerLines format status blocks cleanly", () => {
+  assert.deepEqual(accountLines([]), []);
+  const accs = accountLines([
+    { profile: "", tier: "pro_20", tokens: 0, fiveHour: { pct: 20 }, weekly: { pct: 50 }, roomPerDay: 12.5, nextToUse: true },
+    { profile: "BIZ", tier: "team_100", tokens: 0 },
+  ]);
+  assert.equal(accs[0], "ACCOUNTS");
+  assert.match(accs[1], /default\s+5h 20%\s+wk 50%\s+room\/day ~12\.5%\/d \[NEXT\]/);
+  assert.match(accs[2], /BIZ\s+5h n\/a\s+wk n\/a\s+room\/day n\/a$/);
+
+  assert.deepEqual(
+    alertLines(
+      [flight({ flightCallsign: "CL-A", flightState: "holding" })],
+      [{ callsign: "CL-A", kind: "permission" }],
+      true,
+    ),
+    ["HOLDING: CL-A in /p is waiting on phone answer or terminal."],
+  );
+  assert.deepEqual(
+    alertLines(
+      [flight({ flightCallsign: "CL-A", flightState: "holding" })],
+      [{ callsign: "CL-A", kind: "question" }],
+      false,
+    ),
+    ["HOLDING: CL-A in /p is waiting on handing back to terminal."],
+  );
+
+  assert.deepEqual(
+    ruleAnswerLines([
+      { time: "2026-12-09T00:00:00Z", callsign: "CL-A", tool: "Bash", action: "deny", why: "No rm -rf", pattern: "^rm" },
+      { time: "2026-12-09T00:01:00Z", callsign: "CL-B", tool: "Write", action: "terminal", pattern: "/etc" },
+    ]),
+    ["RULE DENY: CL-A Bash — No rm -rf (^rm)", "RULE TERMINAL: CL-B Write (/etc)"],
   );
 });

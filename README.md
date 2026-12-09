@@ -189,7 +189,7 @@ Needs Node.js 23.6 or newer (the engine is TypeScript run by Node's type strippi
 npm ci
 npm start                                      # builds the UI, starts the engine on 127.0.0.1:4040, opens the Flight Deck
 node packages/tracon-cli/bin/tracon.js         # terminal Flight Deck (TUI); reuses a running engine, else starts one
-node packages/tracon-cli/bin/tracon.js status  # terminal snapshot from a running engine
+node packages/tracon-cli/bin/tracon.js status [--json]  # terminal or JSON snapshot from a running engine
 node packages/tracon-cli/bin/tracon.js away on|off|auto  # who answers held prompts (see Partner App)
 scripts/build-binary.sh                        # standalone macOS binaries + SHA256SUMS into release/ (needs bun)
 scripts/check.sh                               # typecheck, read-only guard, tests, UI build (--fast: skip tests and build)
@@ -237,6 +237,19 @@ Optional environment variables:
 - `TRACON_REMOTE_PORT=4041`: the listener `tailscale serve` publishes to paired devices. It answers only requests whose `Host` is loopback or a `*.ts.net` name; `TRACON_REMOTE_HOST=deck.example,other.example` replaces the `*.ts.net` rule if you put another front end before it. `TRACON_STATE=~/.config/tracon`: the device token, the local secret, web-push keys, subscribed devices, hidden accounts (`accounts.json`), hub pointer (`hub.json`), queued hub answers (`hub-answers.jsonl`), periodic sync lock (`hub-sync.lock`), settings backups and the hooks' socket `engine.sock`. Set it before `tracon hooks install` or `tracon setup`, which pin a non-default one. Keep the path short: on macOS `<TRACON_STATE>/engine.sock` must stay under 104 bytes, or the engine won't start. Set `TRACON_HUB` to override the hub directory stored in `<TRACON_STATE>/hub.json`.
 
 For UI work, `npm run dev:ui` serves the deck through Vite and proxies to a running engine.
+
+### CLI output & exit codes
+
+`tracon status --json` and `tracon hub list --json` print structured JSON to stdout for scripts and agents (`--json` errors go to stderr as `{"error": "...", "code": N}`). Every `tracon` subcommand uses a fixed exit code:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Ok |
+| `1` | Other error |
+| `2` | Usage error (unknown command, bad flags, or invalid arguments) |
+| `3` | Not found (no hub configured, missing folder, or unknown item) |
+| `4` | Wrong state (engine not running, non-interactive terminal, or prerequisite missing) |
+| `5` | Refused by a rule (deny rule or policy refusal) |
 
 ### Example Terminal Status Output (`tracon status`, illustrative values)
 
@@ -348,7 +361,7 @@ In the Flight Deck and Partner App, switch to the **HUB** tab in the header bar 
 - `tracon setup [--dry-run]` — install the `tracon@tracon` plugin, held-prompt hooks, and macOS LaunchAgents across discovered profiles.
 - `tracon hub init [DIR]` — initialize a hub folder (default `~/tracon-hub`) and store its path in `<TRACON_STATE>/hub.json`.
 - `tracon hub register [DIR] [--cadence manual|exit|daily|weekly] [--name N]` — register a project folder (default current directory) and set its sync cadence.
-- `tracon hub list` — print open items grouped by lane.
+- `tracon hub list [--json]` — print open items grouped by lane (or JSON with `--json`).
 - `tracon hub sync --due [--dry-run]` — run headless `/tracon:sync` for registered projects whose cadence is due.
 - `tracon mcp` — serve hub tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`) over stdio JSON-RPC for the plugin.
 - `tracon service install|status|uninstall [--dry-run]` — install, inspect, or remove `com.blackbird.tracon` and `com.blackbird.tracon.sync` on macOS.

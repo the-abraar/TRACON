@@ -1,3 +1,5 @@
+import { HOLD_MAX_MS } from "../../avalokita-engine/src/types.ts";
+
 // Plain-text rendering of an airspace snapshot, shared by `tracon status` and the TUI.
 export const SQ = { pro_20: "SQ-20", team_100: "SQ-100", max: "SQ-MAX", api_usage: "SQ-API", gemini: "SQ-AGY" };
 export const HEAD = ["SQUAWK", "CALLSIGN", "RUNTIME", "STATE", "CURRENT TOOL", "TOKENS (BURN/MIN) COST"];
@@ -17,9 +19,37 @@ export const flightRow = (f) =>
 export const usesLine = (f) =>
   f.uses && clean(`  uses: ${Object.entries(f.uses).sort((a, b) => b[1] - a[1]).map(([key, n]) => `${key} ×${n}`).join(", ")}`);
 
+/** ACCOUNTS summary block: profile, 5h/weekly %, room/day, and [NEXT] on the best account to use. */
+export function accountLines(accounts = []) {
+  if (!accounts.length) return [];
+  const rows = accounts.map((a) => {
+    const label = clean(a.kind === "agy" ? `agy:${a.profile || "default"}` : a.profile || "default");
+    const five = a.fiveHour ? `${Math.round(a.fiveHour.pct)}%` : "n/a";
+    const week = a.weekly ? `${Math.round(a.weekly.pct)}%` : "n/a";
+    const room = a.roomPerDay !== undefined ? `~${a.roomPerDay.toFixed(1)}%/d` : "n/a";
+    const next = a.nextToUse ? " [NEXT]" : "";
+    return clean(`  ${label.padEnd(12)} 5h ${five.padEnd(4)} wk ${week.padEnd(4)} room/day ${room}${next}`);
+  });
+  return ["ACCOUNTS", ...rows];
+}
+
 /** HOLDING and TCAS lines. Both flights of a collision carry the warning; each pair is printed once. */
-export function alertLines(flights) {
-  const out = flights.filter((f) => f.flightState === "holding").map((f) => clean(`HOLDING: ${f.flightCallsign} in ${f.cwd} is waiting on you.`));
+export function alertLines(flights, decisions = [], away = true) {
+  const byCallsign = new Map();
+  for (const d of decisions) if (!byCallsign.has(d.callsign)) byCallsign.set(d.callsign, d);
+  const out = flights
+    .filter((f) => f.flightState === "holding")
+    .map((f) => {
+      const d = byCallsign.get(f.flightCallsign);
+      const why = !d
+        ? "you"
+        : d.kind === "permission"
+          ? "phone answer or terminal"
+          : away
+            ? "phone answer"
+            : "handing back to terminal";
+      return clean(`HOLDING: ${f.flightCallsign} in ${f.cwd} is waiting on ${why}.`);
+    });
   const pairs = new Set();
   for (const f of flights.filter((f) => f.collisionWarning)) {
     const { conflictingFlight: other, sharedFile } = f.collisionWarning;
@@ -38,11 +68,22 @@ function permissionLine(d) {
 }
 
 /** One line per decision a hook is holding for an answer from a paired device. */
-export function heldLines(decisions = [], now = Date.now()) {
+export function heldLines(decisions = [], now = Date.now(), away = true) {
   return decisions.map((d) => {
     const what = d.kind === "question" ? d.input.questions?.[0]?.question : d.kind === "plan" ? "plan approval" : permissionLine(d);
-    return `HELD: ${d.callsign} ${d.kind}: ${clean(what).slice(0, 80)} (${Math.round((now - d.createdAt) / 60_000)}m)`;
+    const waited = Math.max(0, Math.round((now - d.createdAt) / 60_000));
+    const left = Math.max(0, Math.round((HOLD_MAX_MS - (now - d.createdAt)) / 60_000));
+    const reason = d.kind === "permission" ? "phone answer or terminal" : away ? "phone answer" : "handing back to terminal";
+    return `HELD: ${d.callsign} ${d.kind}: ${clean(what).slice(0, 80)} (${waited}m, ${left}m left · waiting on ${reason})`;
   });
+}
+
+/** Recent rule-made answers (deny or terminal) for `tracon status`. */
+export function ruleAnswerLines(ruleAnswers = [], callsign) {
+  const list = callsign ? ruleAnswers.filter((r) => r.callsign === callsign) : ruleAnswers;
+  return list.map((r) =>
+    clean(`RULE ${String(r.action).toUpperCase()}: ${r.callsign} ${r.tool}${r.why ? ` — ${r.why}` : ""} (${r.pattern})`),
+  );
 }
 
 /** One line per trace node: turns flush left, their tools and subagents indented. */
