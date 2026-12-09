@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { capture, initHub, register } from "../src/hub.js";
-import { plistPath } from "../src/service.js";
+import { plistPath, syncPlistPath } from "../src/service.js";
 import { DEFAULT_MARKETPLACE, marketplaceSource, pluginConfigArgs, setup } from "../src/setup.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "tracon-setup-"));
@@ -49,6 +49,7 @@ test("tracon setup --dry-run writes nothing, prints marketplace/plugin/hooks/ser
   assert.match(out, /would install TRACON hooks/);
   if (mac) {
     assert.match(out, new RegExp(`would write ${plistPath(home)}`));
+    assert.match(out, new RegExp(`would write ${syncPlistPath(home)}`));
     assert.match(out, /would run: launchctl bootstrap/);
   } else {
     assert.match(out, /macOS only/);
@@ -133,6 +134,16 @@ test("tracon setup installs marketplace, plugin, hooks, and plist across HOME an
     assert.match(plistText, /<key>KeepAlive<\/key>/);
     assert.match(plistText, new RegExp(`<key>TRACON_STATE</key>\\s*<string>${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</string>`));
     execFileSync("plutil", ["-lint", plistPath(home)]);
+
+    assert.ok(existsSync(syncPlistPath(home)));
+    const syncText = readFileSync(syncPlistPath(home), "utf8");
+    assert.match(syncText, /<key>RunAtLoad<\/key>\s*<false\/>/);
+    assert.match(syncText, /<key>StartInterval<\/key>\s*<integer>300<\/integer>/);
+    assert.match(syncText, /<string>hub<\/string>\s*<string>sync<\/string>\s*<string>--due<\/string>/);
+    assert.match(syncText, new RegExp(`<key>TRACON_STATE</key>\\s*<string>${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</string>`));
+    assert.match(syncText, /<key>PATH<\/key>/);
+    execFileSync("plutil", ["-lint", syncPlistPath(home)]);
+
     const lctlCalls = calls.filter((c) => c.tool === "launchctl");
     assert.ok(lctlCalls.some((c) => c.args[0] === "bootout"));
     assert.ok(lctlCalls.some((c) => c.args[0] === "bootstrap"));

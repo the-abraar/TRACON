@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list | mcp
+// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|sync --due [--dry-run] | mcp
 // (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { openUrl } from "../src/open.js";
 import { applyHooks, hookCommand, postSocket, sendHook } from "../src/hooks.js";
 import { alertLines, flightRow, HEAD, heldLines, row, summary, usesLine } from "../src/view.js";
 
-const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list | mcp";
+const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list|sync --due [--dry-run] | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -179,21 +179,24 @@ if (cmd === "hook") {
   console.log("New local secret: the old one no longer works. Reload open Flight Deck pages; the hooks and the CLI read the new one themselves.");
 } else if (cmd === "service" && ["install", "uninstall", "status"].includes(flags[0])) {
   if (process.platform !== "darwin") (console.error("tracon service is macOS only (launchd)."), process.exit(1));
-  const { installService, LABEL, logPath, plistPath, runLaunchctl, serviceState } = await import("../src/service.js");
-  const dry = flags.includes("--dry-run"); // prints what it would do; touches neither the file nor launchd
-  const file = plistPath(homedir());
-  const domain = `gui/${process.getuid()}`;
-  const launchctl = (...args) => (dry && args[0] !== "print" ? void console.log(`would run: launchctl ${args.join(" ")}`) : runLaunchctl(args));
+  const { installService, serviceStatusLines, uninstallService } = await import("../src/service.js");
+  const dryRun = flags.includes("--dry-run"); // prints what it would do; touches neither files nor launchd
+  const home = homedir(), uid = process.getuid();
   if (flags[0] === "status") {
-    const state = serviceState(launchctl("print", `${domain}/${LABEL}`));
-    console.log(state ? `${LABEL}: ${state} (${file}; log ${logPath(homedir())})` : `${LABEL}: not loaded. Install with: tracon service install`);
+    for (const line of serviceStatusLines({ home, uid })) console.log(line);
   } else if (flags[0] === "uninstall") {
-    launchctl("bootout", `${domain}/${LABEL}`); // stop the old one; fails harmlessly if none is loaded
-    if (dry) console.log(`would remove: ${file}`);
-    else (rmSync(file, { force: true }), console.log(`Removed ${file}. The engine no longer starts at login.`));
+    uninstallService({ home, uid, dryRun });
   } else {
     try {
-      await installService({ home: homedir(), uid: process.getuid(), env: process.env, program: [...(await self()), "start", "--no-open"], dryRun: dry });
+      const baseProg = await self();
+      await installService({
+        home,
+        uid,
+        env: process.env,
+        program: [...baseProg, "start", "--no-open"],
+        syncProgram: [...baseProg, "hub", "sync", "--due"],
+        dryRun,
+      });
     } catch (e) {
       console.error(e.message);
       process.exit(1);
@@ -205,15 +208,40 @@ if (cmd === "hook") {
   await (await import("../src/mcp.js")).serve(process.stdin, process.stdout, { dir, git, stateDir: st.dir });
 } else if (cmd === "hub" && ["capture", "nudge"].includes(flags[0])) {
   // Run by the plugin's SessionEnd / SessionStart hooks: whatever goes wrong, exit 0 and leave the session alone.
-  try {
-    const dir = (await state()).hubDir();
-    const input = JSON.parse(await stdinText());
-    const hub = await import("../src/hub.js");
-    if (dir && flags[0] === "capture") hub.capture(dir, input, git);
-    if (dir && flags[0] === "nudge" && typeof input.cwd === "string") process.stdout.write(hub.nudge(dir, input.cwd));
-  } catch {
-    /* no hub, bad input or a read-only disk: nothing to record */
+  // Skip when invoked inside a headless `tracon hub sync` session so SessionEnd does not re-dirty inbox.jsonl.
+  if (process.env.TRACON_HUB_SYNCING !== "1") {
+    try {
+      const dir = (await state()).hubDir();
+      const input = JSON.parse(await stdinText());
+      const hub = await import("../src/hub.js");
+      if (dir && flags[0] === "capture") hub.capture(dir, input, git);
+      if (dir && flags[0] === "nudge" && typeof input.cwd === "string") process.stdout.write(hub.nudge(dir, input.cwd));
+    } catch {
+      /* no hub, bad input or a read-only disk: nothing to record */
+    }
   }
+} else if (cmd === "hub" && flags[0] === "sync") {
+  const syncFlags = flags.slice(1);
+  if (!syncFlags.every((f) => f === "--due" || f === "--dry-run") || !syncFlags.includes("--due")) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  const st = await state();
+  const fallbackDirs = ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".local", "bin")];
+  const currentDirs = (process.env.PATH ?? "").split(":").filter(Boolean);
+  const syncPath = [...currentDirs, ...fallbackDirs.filter((d) => !currentDirs.includes(d))].join(":");
+  const { onPath } = await import("../src/service.js");
+  const claudeBin = onPath("claude", syncPath, "claude");
+  const { syncDue } = await import("../src/hub.js");
+  const res = syncDue({
+    hubDir: st.hubDir(),
+    stateDir: st.dir,
+    git,
+    claudeBin,
+    env: { ...process.env, PATH: syncPath },
+    dryRun: syncFlags.includes("--dry-run"),
+  });
+  if (res.errors.length) process.exit(1);
 } else if (cmd === "hub" && ["init", "register", "list"].includes(flags[0])) {
   const st = await state();
   const hub = await import("../src/hub.js");

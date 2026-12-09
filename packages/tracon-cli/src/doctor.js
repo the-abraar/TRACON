@@ -6,7 +6,7 @@ import { parseTiers, TIERS } from "../../avalokita-engine/src/airspace.ts";
 import { FILES, parseList } from "../../avalokita-engine/src/hub.ts";
 import { parseQuotaFiles, readUsage } from "../../avalokita-engine/src/quota.ts";
 import { claudeProfiles } from "../../avalokita-engine/src/scanners/claude.ts";
-import { LABEL, plistPath, serviceState } from "./service.js";
+import { LABEL, plistPath, serviceState, SYNC_LABEL, syncPlistPath } from "./service.js";
 
 const USAGE_STALE_MS = 60 * 60_000;
 const EVENTS = { PreToolUse: "pre-tool-use", PermissionRequest: "permission-request" };
@@ -296,6 +296,28 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   const hubDir = cfg.TRACON_HUB || env.TRACON_HUB || (typeof hubJson?.dir === "string" && hubJson.dir ? hubJson.dir : undefined);
   const [hubLevel, hubMsg] = hubJsonError ? ["FAIL", `${hubFile} is not valid JSON`] : hubStatus(hubDir);
   say(hubLevel, "hub", hubMsg);
+
+  const syncFile = syncPlistPath(home);
+  if (!existsSync(syncFile)) {
+    say("warn", "hub sync", `no sync LaunchAgent (${syncFile}): scheduled exit/daily/weekly syncs will not run automatically; run tracon service install`);
+  } else {
+    let syncPlistObj;
+    try {
+      syncPlistObj = JSON.parse(run("plutil", "-convert", "json", "-o", "-", syncFile) ?? "");
+    } catch {
+      syncPlistObj = undefined;
+    }
+    if (!syncPlistObj) {
+      say("FAIL", "hub sync", `${syncFile} is not a readable plist`);
+    } else {
+      const syncState = serviceState(run("launchctl", "print", `gui/${uid}/${SYNC_LABEL}`));
+      say(
+        syncState !== undefined ? "ok" : "FAIL",
+        "hub sync",
+        syncState !== undefined ? `${SYNC_LABEL} ${syncState}` : `${SYNC_LABEL} not loaded: launchctl bootstrap gui/${uid} ${syncFile}`,
+      );
+    }
+  }
 
   // Tailscale and the serve mapping to the remote port
   const ts = tailscale("status", "--json");

@@ -150,6 +150,7 @@ export async function setup({
         uid,
         env,
         program: [...resolvedProgram, "start", "--no-open"],
+        syncProgram: [...resolvedProgram, "hub", "sync", "--due"],
         dryRun,
         launchctl,
         log: (line) => say(stdout, line),

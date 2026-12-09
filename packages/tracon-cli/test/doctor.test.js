@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { configProblems, doctor } from "../src/doctor.js";
 import { hookCommand, withHooks } from "../src/hooks.js";
-import { plist, plistPath } from "../src/service.js";
+import { plist, plistPath, SYNC_LABEL, syncLogPath, syncPlist, syncPlistPath } from "../src/service.js";
 
 // `tracon doctor` on a fake HOME, with tailscale and launchctl stubbed on PATH; real git and plutil (macOS) read the fakes.
 const mac = process.platform === "darwin";
@@ -85,6 +85,7 @@ test("doctor: a healthy setup is all ok and exits 0", { skip: !mac && "reads the
   assert.match(r.line("tiers"), /~\/\.claude-a=max, ~\/\.claude-b=team_100/);
   assert.match(r.line("push"), /1 device/);
   assert.match(r.line("usage ~/.claude"), /^warn .*no mirror/);
+  assert.match(r.line("hub sync"), /^warn .*no sync LaunchAgent/);
   for (const s of [SECRET, TOKEN, ENDPOINT]) assert.ok(!r.stdout.includes(s), "no secret, token or push endpoint in the output");
 });
 
@@ -238,4 +239,52 @@ test("doctor hub check: warn unconfigured, ok parsed, FAIL missing or corrupt", 
   const stateBadHub = join(tmp, "hub-state-badhubjson");
   write(join(stateBadHub, "hub.json"), "{oops");
   assert.match(await runDoctor(home, stateBadHub), /^FAIL hub: .*hub\.json is not valid JSON/);
+});
+
+test("doctor hub sync check: warn when missing, ok when loaded (including not running), FAIL when unloaded or corrupt", async () => {
+  const runCheck = async (home, run) => {
+    const lines = await doctor({
+      home,
+      env: { PATH: process.env.PATH, TRACON_PORT: "1", TRACON_REMOTE_PORT: "2", TRACON_STATE: join(tmp, "sync-doc-state") },
+      uid: 501,
+      run,
+      tailscale: () => undefined,
+    });
+    return lines.find((l) => l.slice(5).startsWith("hub sync:")) ?? "(no hub sync line)";
+  };
+
+  const home = join(tmp, "sync-doc-home");
+  mkdirSync(join(home, ".claude", "projects"), { recursive: true });
+
+  // 1. Missing syncPlist -> warn
+  assert.match(
+    await runCheck(home, () => undefined),
+    /^warn hub sync: no sync LaunchAgent .*tracon service install$/,
+  );
+
+  // 2. Valid syncPlist + launchctl print `state = not running` -> ok
+  const file = syncPlistPath(home);
+  write(file, syncPlist([process.execPath, CLI, "hub", "sync", "--due"], syncLogPath(home)));
+  const plutilOr = (lctlOut) => (bin, ...args) => {
+    if (bin === "plutil") return mac ? execFileSync("plutil", args, { encoding: "utf8" }) : JSON.stringify({ Label: SYNC_LABEL });
+    if (bin === "launchctl" && args[1] === `gui/501/${SYNC_LABEL}`) return lctlOut;
+    return undefined;
+  };
+  assert.match(
+    await runCheck(home, plutilOr("\tstate = not running\n")),
+    new RegExp(`^ok   hub sync: ${SYNC_LABEL} not running$`),
+  );
+
+  // 3. Valid syncPlist + unloaded launchctl -> FAIL
+  assert.match(
+    await runCheck(home, plutilOr(undefined)),
+    new RegExp(`^FAIL hub sync: ${SYNC_LABEL} not loaded`),
+  );
+
+  // 4. Corrupt syncPlist -> FAIL
+  write(file, "<not valid plist");
+  assert.match(
+    await runCheck(home, (bin) => (bin === "plutil" ? undefined : undefined)),
+    /^FAIL hub sync: .*is not a readable plist$/,
+  );
 });

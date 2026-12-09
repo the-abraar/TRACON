@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { readHub } from "../../avalokita-engine/src/hub.ts";
-import { addItem, capture, inbox, initHub, markSynced, nudge, register, updateItem } from "../src/hub.js";
+import { readHub, readProjects } from "../../avalokita-engine/src/hub.ts";
+import {
+  acquireSyncLock, addItem, capture, claudeSyncArgs, DEFAULT_SYNC_TIMEOUT_MS, inbox, initHub, isDue, markSynced, MAX_LOCK_AGE_MS, nudge, register, SYNC_ALLOWED_TOOLS, SYNC_DISALLOWED_TOOLS, syncDue, updateItem,
+} from "../src/hub.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "tracon-hub-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -155,4 +157,346 @@ test("inbox and tracon mcp hub_inbox return queued answers for matching open ite
   const replies = out.trim().split("\n").map((l) => JSON.parse(l));
   const mcpInbox = JSON.parse(replies[1].result.content[0].text);
   assert.deepEqual(mcpInbox.answers, [a1, a2]);
+});
+
+const captureStream = () => {
+  let text = "";
+  return { write: (c) => (text += String(c)), text: () => text };
+};
+
+test("isDue handles manual, exit, daily, weekly, and missing project folders", () => {
+  const hub = join(tmp, "h-due");
+  const stateDir = join(tmp, "h-due-state");
+  initHub(hub, git);
+  mkdirSync(stateDir, { recursive: true });
+
+  const makeRepo = (name) => {
+    const dir = join(tmp, `due-${name}`);
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "init");
+    return dir;
+  };
+
+  const manualDir = makeRepo("manual");
+  const exitDir = makeRepo("exit");
+  const dailyDir = makeRepo("daily");
+  const weeklyDir = makeRepo("weekly");
+  const goneDir = makeRepo("gone");
+
+  register(hub, manualDir, { name: "manual-proj", cadence: "manual" });
+  register(hub, exitDir, { name: "exit-proj", cadence: "exit" });
+  register(hub, dailyDir, { name: "daily-proj", cadence: "daily" });
+  register(hub, weeklyDir, { name: "weekly-proj", cadence: "weekly" });
+  register(hub, goneDir, { name: "gone-proj", cadence: "daily" });
+  rmSync(goneDir, { recursive: true, force: true });
+
+  const t0 = new Date("2026-12-09T10:00:00.000Z");
+  const headOf = (d) => git(d, "rev-parse", "HEAD").trim();
+  for (const [name, dir] of [["manual-proj", manualDir], ["exit-proj", exitDir], ["daily-proj", dailyDir], ["weekly-proj", weeklyDir]]) {
+    markSynced(hub, name, headOf(dir), t0);
+  }
+  const byName = (n) => readProjects(hub).find((p) => p.name === n);
+  const noGit = () => {
+    throw new Error("git should not be called before cadence interval elapses");
+  };
+
+  // Manual: never due even with captured session + commits
+  capture(hub, { cwd: manualDir, session_id: "s-man" }, git, new Date("2026-12-09T11:00:00.000Z"));
+  assert.equal(isDue(hub, byName("manual-proj"), git, stateDir, new Date("2026-12-20T00:00:00.000Z")), false);
+
+  // Missing folder: skipped cleanly
+  assert.equal(isDue(hub, byName("gone-proj"), git, stateDir, new Date("2026-12-20T00:00:00.000Z")), false);
+
+  // Exit: due only when pendingEvents > 0
+  assert.equal(isDue(hub, byName("exit-proj"), git, stateDir, t0), false);
+  git(exitDir, "commit", "-q", "--allow-empty", "-m", "commit-only");
+  assert.equal(isDue(hub, byName("exit-proj"), git, stateDir, t0), false, "commits alone do not trigger exit cadence");
+  capture(hub, { cwd: exitDir, session_id: "s-exit" }, git, new Date("2026-12-09T10:05:00.000Z"));
+  assert.equal(isDue(hub, byName("exit-proj"), git, stateDir, new Date("2026-12-09T10:06:00.000Z")), true);
+
+  // Daily: <24h skipped without calling git; >=24h with nothing new skipped; >=24h with commit/event/answer is due
+  const under24h = new Date(t0.getTime() + 86_400_000 - 1);
+  const at24h = new Date(t0.getTime() + 86_400_000);
+  assert.equal(isDue(hub, byName("daily-proj"), noGit, stateDir, under24h), false);
+  assert.equal(isDue(hub, byName("daily-proj"), git, stateDir, at24h), false, "nothing new in inbox");
+
+  // 1) New commit triggers daily
+  git(dailyDir, "commit", "-q", "--allow-empty", "-m", "daily-change");
+  assert.equal(isDue(hub, byName("daily-proj"), git, stateDir, at24h), true);
+  markSynced(hub, "daily-proj", headOf(dailyDir), at24h);
+  const at48h = new Date(at24h.getTime() + 86_400_000);
+  assert.equal(isDue(hub, byName("daily-proj"), git, stateDir, at48h), false);
+
+  // 2) New event triggers daily
+  capture(hub, { cwd: dailyDir, session_id: "s-daily" }, git, new Date(at24h.getTime() + 1000));
+  assert.equal(isDue(hub, byName("daily-proj"), git, stateDir, at48h), true);
+  markSynced(hub, "daily-proj", headOf(dailyDir), at48h);
+  const at72h = new Date(at48h.getTime() + 86_400_000);
+  assert.equal(isDue(hub, byName("daily-proj"), git, stateDir, at72h), false);
+
+  // 3) Queued hub-answers.jsonl triggers daily
+  addItem(hub, { lane: "Decisions", id: "pick-db", title: "Pick DB", project: "daily-proj" });
+  writeFileSync(
+    join(stateDir, "hub-answers.jsonl"),
+    JSON.stringify({ id: "pick-db", answer: "SQLite", time: "2026-12-12T00:00:00.000Z", device: "local" }) + "\n",
+  );
+  assert.equal(isDue(hub, byName("daily-proj"), git, stateDir, at72h), true);
+
+  // Weekly: <7d skipped without calling git; >=7d with new inbox items triggers
+  const under7d = new Date(t0.getTime() + 7 * 86_400_000 - 1);
+  const at7d = new Date(t0.getTime() + 7 * 86_400_000);
+  git(weeklyDir, "commit", "-q", "--allow-empty", "-m", "weekly-change");
+  assert.equal(isDue(hub, byName("weekly-proj"), noGit, stateDir, under7d), false);
+  assert.equal(isDue(hub, byName("weekly-proj"), git, stateDir, at7d), true);
+});
+
+test("acquireSyncLock blocks live PIDs, guards fresh empty files, and clears dead/stale locks", () => {
+  const lockDir = join(tmp, "lock-dir");
+  const lockPath = join(lockDir, "hub-sync.lock");
+  const now = new Date("2026-12-09T12:00:00.000Z");
+
+  // Acquire & block while live PID holds it (directory created 0700)
+  const l1 = acquireSyncLock(lockPath, { now, isAlive: () => true });
+  assert.ok(l1);
+  assert.equal(statSync(lockDir).mode & 0o777, 0o700);
+  const lockData1 = JSON.parse(readFileSync(lockPath, "utf8"));
+  assert.equal(lockData1.pid, process.pid);
+  assert.ok(typeof lockData1.token === "string" && lockData1.token.length > 0);
+  assert.equal(acquireSyncLock(lockPath, { now, isAlive: () => true }), undefined, "live holder blocks");
+  // release() refuses to delete if another holder owns the lock file
+  writeFileSync(lockPath, JSON.stringify({ pid: 55555, token: "other", startedAt: now.toISOString() }) + "\n");
+  l1.release();
+  assert.equal(existsSync(lockPath), true, "release() keeps lock owned by another token");
+  rmSync(lockPath, { force: true });
+
+  // Dead PID lock is treated as stale and replaced
+  mkdirSync(lockDir, { recursive: true });
+  writeFileSync(lockPath, JSON.stringify({ pid: 999999, startedAt: "2026-12-09T10:00:00.000Z" }));
+  const l2 = acquireSyncLock(lockPath, { now, isAlive: (pid) => pid !== 999999 });
+  assert.ok(l2);
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).pid, process.pid);
+  l2.release();
+
+  // Recycled-PID / aged lock (> maxAgeMs) is reclaimed even if PID appears alive
+  writeFileSync(lockPath, JSON.stringify({ pid: 777777, token: "old", startedAt: new Date(now.getTime() - MAX_LOCK_AGE_MS - 1).toISOString() }));
+  const lAged = acquireSyncLock(lockPath, { now, isAlive: () => true });
+  assert.ok(lAged);
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).pid, process.pid);
+  lAged.release();
+
+  // Brand-new truncated/empty file (<2s old) is NOT treated as stale; >2s old IS cleared
+  writeFileSync(lockPath, "");
+  assert.equal(acquireSyncLock(lockPath, { now }), undefined, "fresh empty file avoids write race");
+  const oldTime = new Date(Date.now() - 5000);
+  utimesSync(lockPath, oldTime, oldTime);
+  const l3 = acquireSyncLock(lockPath, { now });
+  assert.ok(l3, "aged empty file is cleared as stale");
+  l3.release();
+});
+
+test("syncDue invokes headless claude with exact args, respects locks, continues on error, and skips unconfigured hubs", () => {
+  // Unconfigured / missing hub returns silently
+  assert.deepEqual(syncDue({ hubDir: undefined, stateDir: join(tmp, "no-hub") }), { synced: [], skipped: [], locked: false, errors: [] });
+  assert.deepEqual(syncDue({ hubDir: join(tmp, "missing-hub"), stateDir: join(tmp, "no-hub") }), { synced: [], skipped: [], locked: false, errors: [] });
+
+  const hub = join(tmp, "h-sync");
+  const stateDir = join(tmp, "h-sync-state");
+  initHub(hub, git);
+  mkdirSync(stateDir, { recursive: true });
+
+  const repoA = join(tmp, "sync-a");
+  const repoB = join(tmp, "sync-b");
+  const repoSkip = join(tmp, "sync-skip");
+  for (const d of [repoA, repoB, repoSkip]) {
+    mkdirSync(d, { recursive: true });
+    git(d, "init", "-q", "-b", "main");
+    git(d, "commit", "-q", "--allow-empty", "-m", "init");
+  }
+  register(hub, repoA, { name: "alpha", cadence: "exit" });
+  register(hub, repoB, { name: "beta", cadence: "exit" });
+  register(hub, repoSkip, { name: "idle", cadence: "manual" });
+  capture(hub, { cwd: repoA, session_id: "sa" }, git, new Date("2026-12-09T12:00:00.000Z"));
+  capture(hub, { cwd: repoB, session_id: "sb" }, git, new Date("2026-12-09T12:00:00.000Z"));
+
+  // Live lock blocks syncDue before calling claude
+  const lockPath = join(stateDir, "hub-sync.lock");
+  writeFileSync(lockPath, JSON.stringify({ pid: 424242, startedAt: new Date().toISOString() }));
+  const blockedErr = captureStream();
+  const blockedRes = syncDue({
+    hubDir: hub,
+    stateDir,
+    git,
+    isAlive: (pid) => pid === 424242,
+    claude: () => {
+      throw new Error("should not run while locked");
+    },
+    stderr: blockedErr,
+  });
+  assert.deepEqual(blockedRes, { synced: [], skipped: [], locked: true, errors: [] });
+  assert.match(blockedErr.text(), /lock held/);
+  assert.equal(existsSync(lockPath), true, "does not delete live holder's lock");
+
+  // Stale lock (dead PID) is cleared; alpha fails (status 1), beta still runs, lock is released, alpha lastSync stays unset
+  const calls = [];
+  const out = captureStream();
+  const err = captureStream();
+  const res = syncDue({
+    hubDir: hub,
+    stateDir,
+    git,
+    env: { PATH: "/usr/bin:/bin", CUSTOM_VAR: "ok" },
+    isAlive: () => false,
+    stdout: out,
+    stderr: err,
+    claude: (args, opts) => {
+      calls.push({ args, cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs });
+      if (opts.cwd === repoA) return { status: 1, stdout: "", stderr: "claude error" };
+      return { status: 0, stdout: "ok", stderr: "" };
+    },
+  });
+  assert.equal(existsSync(lockPath), false, "lock is released after run even when one project fails");
+  assert.deepEqual(res.synced, ["beta"]);
+  assert.deepEqual(res.skipped, ["idle"]);
+  assert.equal(res.locked, false);
+  assert.equal(res.errors.length, 1);
+  assert.equal(res.errors[0].project, "alpha");
+  assert.match(err.text(), /alpha.*claude exited 1: claude error/);
+  assert.equal(readProjects(hub).find((p) => p.name === "alpha").lastSync, undefined, "failed project does not advance lastSync");
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].args, claudeSyncArgs("alpha"));
+  assert.deepEqual(calls[0].args, [
+    "-p",
+    "/tracon:sync alpha",
+    "--no-session-persistence",
+    "--tools",
+    "Bash",
+    "--permission-mode",
+    "dontAsk",
+    "--allowedTools",
+    ...SYNC_ALLOWED_TOOLS,
+    "--disallowedTools",
+    ...SYNC_DISALLOWED_TOOLS,
+  ]);
+  assert.equal(calls[0].cwd, repoA);
+  assert.equal(calls[0].timeoutMs, DEFAULT_SYNC_TIMEOUT_MS);
+  assert.equal(calls[0].env.GIT_OPTIONAL_LOCKS, "0");
+  assert.equal(calls[0].env.TRACON_HUB_SYNCING, "1");
+  assert.equal(calls[0].env.TRACON_HUB, hub);
+  assert.equal(calls[0].env.TRACON_STATE, stateDir);
+  assert.equal(calls[1].cwd, repoB);
+  assert.deepEqual(calls[1].args, claudeSyncArgs("beta"));
+
+  // ENOENT and ETIMEDOUT claude errors handled gracefully
+  const enoentRes = syncDue({
+    hubDir: hub,
+    stateDir,
+    git,
+    stderr: captureStream(),
+    claude: () => ({ error: Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" }) }),
+  });
+  assert.equal(enoentRes.errors.length, 2);
+  assert.match(enoentRes.errors[0].error, /claude CLI not found/);
+  assert.equal(existsSync(lockPath), false);
+
+  const timeoutRes = syncDue({
+    hubDir: hub,
+    stateDir,
+    git,
+    timeoutMs: 1234,
+    stderr: captureStream(),
+    claude: () => ({ error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) }),
+  });
+  assert.equal(timeoutRes.errors.length, 2);
+  assert.match(timeoutRes.errors[0].error, /timed out after 1234 ms/);
+  assert.equal(existsSync(lockPath), false);
+});
+
+test("CLI: TRACON_HUB_SYNCING=1 short-circuits capture/nudge, and hub sync --due works end-to-end", () => {
+  const cli = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
+  const home = join(tmp, "cli-home");
+  const hub = join(tmp, "cli-hub");
+  const stateDir = join(tmp, "cli-state");
+  const repo = join(tmp, "cli-repo");
+  const stubBin = join(tmp, "cli-bin");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(stubBin, { recursive: true });
+  initHub(hub, git);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+  register(hub, repo, { name: "demo", cadence: "exit" });
+  writeFileSync(join(stateDir, "hub.json"), JSON.stringify({ dir: hub }));
+
+  const cleanEnv = (extra = {}) => ({
+    PATH: `${stubBin}:${process.env.PATH}`,
+    HOME: home,
+    TRACON_STATE: stateDir,
+    TRACON_HUB: hub,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    ...extra,
+  });
+
+  // Normal capture records an event; nudge prints context
+  const capNormal = spawnSync(process.execPath, [cli, "hub", "capture"], {
+    input: JSON.stringify({ cwd: repo, session_id: "s-normal" }),
+    encoding: "utf8",
+    env: cleanEnv(),
+  });
+  assert.equal(capNormal.status, 0);
+  const beforeInbox = readFileSync(join(hub, "inbox.jsonl"), "utf8");
+  assert.match(beforeInbox, /s-normal/);
+  const nudgeNormal = spawnSync(process.execPath, [cli, "hub", "nudge"], {
+    input: JSON.stringify({ cwd: repo }),
+    encoding: "utf8",
+    env: cleanEnv(),
+  });
+  assert.equal(nudgeNormal.status, 0);
+  assert.match(nudgeNormal.stdout, /1 session in demo not synced/);
+
+  // TRACON_HUB_SYNCING=1: capture and nudge both exit 0 with empty stdout and do NOT touch inbox.jsonl
+  const capSyncing = spawnSync(process.execPath, [cli, "hub", "capture"], {
+    input: JSON.stringify({ cwd: repo, session_id: "s-syncing" }),
+    encoding: "utf8",
+    env: cleanEnv({ TRACON_HUB_SYNCING: "1" }),
+  });
+  assert.deepEqual([capSyncing.status, capSyncing.stdout], [0, ""]);
+  assert.equal(readFileSync(join(hub, "inbox.jsonl"), "utf8"), beforeInbox);
+
+  const nudgeSyncing = spawnSync(process.execPath, [cli, "hub", "nudge"], {
+    input: JSON.stringify({ cwd: repo }),
+    encoding: "utf8",
+    env: cleanEnv({ TRACON_HUB_SYNCING: "1" }),
+  });
+  assert.deepEqual([nudgeSyncing.status, nudgeSyncing.stdout], [0, ""]);
+
+  // Missing --due exits 2 with usage
+  const noDue = spawnSync(process.execPath, [cli, "hub", "sync"], { encoding: "utf8", env: cleanEnv() });
+  assert.equal(noDue.status, 2);
+  assert.match(noDue.stderr, /hub init.*sync --due \[--dry-run\]/);
+
+  // --dry-run prints command and creates no lock file
+  const dry = spawnSync(process.execPath, [cli, "hub", "sync", "--due", "--dry-run"], { encoding: "utf8", env: cleanEnv() });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, new RegExp(`would run in ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: claude -p "/tracon:sync demo"`));
+  assert.equal(existsSync(join(stateDir, "hub-sync.lock")), false);
+
+  // Stub claude binary invoked via `tracon hub sync --due`
+  const logJson = join(tmp, "claude-invocation.json");
+  const stubClaude = join(stubBin, "claude");
+  writeFileSync(
+    stubClaude,
+    `#!${process.execPath}\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(logJson)}, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), syncing: process.env.TRACON_HUB_SYNCING, hub: process.env.TRACON_HUB, state: process.env.TRACON_STATE }));\n`,
+  );
+  chmodSync(stubClaude, 0o755);
+  const runRes = spawnSync(process.execPath, [cli, "hub", "sync", "--due"], { encoding: "utf8", env: cleanEnv() });
+  assert.equal(runRes.status, 0, runRes.stderr);
+  const ran = JSON.parse(readFileSync(logJson, "utf8"));
+  assert.equal(realpathSync(ran.cwd), realpathSync(repo));
+  assert.deepEqual(ran.args, claudeSyncArgs("demo"));
+  assert.equal(ran.syncing, "1");
+  assert.equal(ran.hub, hub);
+  assert.equal(ran.state, stateDir);
 });
