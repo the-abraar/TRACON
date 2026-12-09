@@ -50,3 +50,17 @@ export function watchDirs(dirs: string[], onChange: () => void): FSWatcher[] {
   }
   return watchers;
 }
+
+const ignoredHubFile = (name: string | null) =>
+  name !== null && (name === ".git" || name.startsWith(".git/") || name.startsWith(".git\\") || name.endsWith(".tmp"));
+
+/** Watches a hub folder for list/project/inbox changes while ignoring git internals and atomic-save temp files. */
+export function watchHubDir(dir: string, onChange: () => void): FSWatcher | undefined {
+  try {
+    return watch(dir, { recursive: false, persistent: false }, (_event, filename) => {
+      if (!ignoredHubFile(filename)) onChange();
+    }).on("error", () => {});
+  } catch {
+    return undefined;
+  }
+}

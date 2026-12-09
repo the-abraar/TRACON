@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createServer, get, request } from "node:http";
 import { tmpdir } from "node:os";
@@ -905,5 +905,129 @@ test("accounts: the remote listener never changes accounts", async () => {
     assert.equal(r.status, 403);
   } finally {
     await eng.close();
+  }
+});
+
+test("server hub: GET /api/hub, POST /api/hub/answer auth/validation/409, and fs.watch pushing /ws updates", async () => {
+  const stateDir = mkdtempSync(join(tmp, "hub-state-"));
+  const unconf = await startEngine({ port: 0, remotePort: 0, home: fakeHome(), uiDist: join(tmp, "no-ui"), stateDir, idle: async () => 0, env: {} });
+  const secret = new State(stateDir).secret();
+  try {
+    assert.deepEqual(await (await fetch(`${unconf.url}/api/hub`)).json(), { items: [], projects: [], pending: {}, answers: [] });
+    assert.equal(
+      (await fetch(`${unconf.url}/api/hub/answer`, { method: "POST", headers: { "x-tracon-secret": secret }, body: JSON.stringify({ id: "x", answer: "y" }) })).status,
+      404,
+      "unconfigured hub cannot accept answers",
+    );
+  } finally {
+    unconf.close();
+  }
+
+  const hubDir = mkdtempSync(join(tmp, "hub-dir-"));
+  mkdirSync(join(hubDir, ".git"), { recursive: true });
+  writeFileSync(
+    join(hubDir, "OWNER_WORKS.md"),
+    "# Owner works\n\n## Decisions\n\n- [ ] `pick-cache` **Pick cache store** (api): Redis or in-memory?\n- [x] `closed-item` **Already done** (api)\n",
+  );
+  writeFileSync(join(hubDir, "AGENT_WORKS.md"), "# Agent works\n\n## Ready\n\n- [ ] `add-lint` **Add lint step** (api)\n");
+  writeFileSync(join(hubDir, "projects.json"), JSON.stringify({ projects: [{ name: "api", path: "/tmp/api", cadence: "daily" }] }));
+  writeFileSync(join(hubDir, "inbox.jsonl"), JSON.stringify({ time: "2026-12-09T10:00:00Z", project: "api", cwd: "/tmp/api" }) + "\n");
+
+  const eng = await startEngine({ port: 0, remotePort: 0, home: fakeHome(), uiDist: join(tmp, "no-ui"), stateDir, hubDir, idle: async () => 0, env: {} });
+  const token = new State(stateDir).rotateToken();
+  const ws = new WebSocket(`${eng.url.replace("http", "ws")}/ws`, ["tracon", secret]);
+  const msgs: any[] = [];
+  ws.on("message", (m) => msgs.push(JSON.parse(String(m))));
+  const got = (n: number) =>
+    waitFor(async () => (msgs.length >= n ? msgs[n - 1] : undefined), `${n} ws messages`);
+  try {
+    const initial = await got(1);
+    assert.equal(initial.hub.dir, hubDir);
+    assert.deepEqual(initial.hub.pending, { api: 1 });
+
+    // GET /api/hub auth and payload
+    assert.equal((await fetch(`${eng.remoteUrl}/api/hub`)).status, 401);
+    assert.equal((await fetch(`${eng.remoteUrl}/api/hub`, { headers: { authorization: "Bearer wrong" } })).status, 401);
+    assert.equal(await statusWithHost(eng.remoteUrl, "/api/hub", "evil.example"), 403);
+    const remoteHub = (await (await fetch(`${eng.remoteUrl}/api/hub`, { headers: { authorization: `Bearer ${token}` } })).json()) as any;
+    assert.equal(remoteHub.items.length, 3);
+    assert.deepEqual(remoteHub.pending, { api: 1 });
+
+    const postLocal = (body: unknown, headers: Record<string, string> = { "x-tracon-secret": secret }) =>
+      fetch(`${eng.url}/api/hub/answer`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+    // auth checks on POST /api/hub/answer
+    assert.equal((await postLocal({ id: "pick-cache", answer: "Redis" }, {})).status, 403, "missing secret");
+    assert.equal((await postLocal({ id: "pick-cache", answer: "Redis" }, { "x-tracon-secret": secret, origin: "https://evil.example" })).status, 403, "foreign origin");
+    assert.equal((await fetch(`${eng.remoteUrl}/api/hub/answer`, { method: "POST", body: JSON.stringify({ id: "pick-cache", answer: "Redis" }) })).status, 401);
+
+    // validation checks: 400 / 404
+    for (const bad of [{}, { id: "", answer: "x" }, { id: "pick-cache", answer: "   " }, { id: "pick-cache", answer: "a".repeat(4001) }, []]) {
+      assert.equal((await postLocal(bad)).status, 400);
+    }
+    assert.equal((await postLocal({ id: "missing-id", answer: "x" })).status, 404);
+    assert.equal((await postLocal({ id: "closed-item", answer: "x" })).status, 404);
+
+    // valid answer via remote port: sanitized device, default or custom, pushes over /ws, 409 on duplicate
+    const ansRes = await fetch(`${eng.remoteUrl}/api/hub/answer`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ id: "pick-cache", answer: "  Use Redis  ", device: "  " + "x".repeat(80) + "  " }),
+    });
+    assert.equal(ansRes.status, 200);
+    const ansBody = (await ansRes.json()) as any;
+    assert.equal(ansBody.ok, true);
+    assert.equal(ansBody.entry.id, "pick-cache");
+    assert.equal(ansBody.entry.answer, "Use Redis");
+    assert.equal(ansBody.entry.device.length, 64);
+
+    const afterAnswer = await got(2);
+    assert.equal(afterAnswer.hub.answers.length, 1);
+    assert.equal(afterAnswer.hub.answers[0].answer, "Use Redis");
+    assert.equal((await postLocal({ id: "pick-cache", answer: "In-memory" })).status, 409, "first answer wins");
+
+    // atomic edit to OWNER_WORKS.md triggers fs.watch -> /ws push without waiting for 2 s poll
+    const tEdit = Date.now();
+    const nextMd = "# Owner works\n\n## Decisions\n\n- [ ] `pick-cache` **Pick cache store** (api): Redis or in-memory?\n- [ ] `add-domain` **Buy domain** (api, urgent)\n";
+    writeFileSync(join(hubDir, "OWNER_WORKS.md.tmp"), nextMd);
+    renameSync(join(hubDir, "OWNER_WORKS.md.tmp"), join(hubDir, "OWNER_WORKS.md"));
+    const afterWatch = await got(3);
+    assert.ok(Date.now() - tEdit < 1500, "fs.watch pushed before the 2s poll");
+    assert.ok(afterWatch.hub.items.some((i: any) => i.id === "add-domain" && i.urgent));
+  } finally {
+    ws.close();
+    eng.close();
+  }
+});
+
+test("server hub: picks up hubDir when configured after engine start", async () => {
+  const stateDir = mkdtempSync(join(tmp, "late-hub-state-"));
+  const hubDir = mkdtempSync(join(tmp, "late-hub-"));
+  writeFileSync(join(hubDir, "OWNER_WORKS.md"), "# Owner works\n\n## Setup\n\n- [ ] `set-dns` **Configure DNS** (web)\n");
+  writeFileSync(join(hubDir, "AGENT_WORKS.md"), "# Agent works\n");
+  writeFileSync(join(hubDir, "projects.json"), JSON.stringify({ projects: [] }));
+
+  const eng = await startEngine({ port: 0, remotePort: 0, home: fakeHome(), uiDist: join(tmp, "no-ui"), stateDir, idle: async () => 0, env: {} });
+  const secret = new State(stateDir).secret();
+  const ws = new WebSocket(`${eng.url.replace("http", "ws")}/ws`, ["tracon", secret]);
+  const msgs: any[] = [];
+  ws.on("message", (m) => msgs.push(JSON.parse(String(m))));
+  try {
+    await waitFor(async () => (msgs.length >= 1 ? true : undefined), "initial ws");
+    assert.equal(msgs[0].hub.dir, undefined);
+
+    new State(stateDir).setHubDir(hubDir);
+    await waitFor(async () => (msgs.some((m) => m.hub?.dir === hubDir) ? true : undefined), "late hubDir ws push");
+    const late = msgs.at(-1);
+    assert.equal(late.hub.items[0].id, "set-dns");
+
+    // now watcher should be attached to the newly configured hubDir
+    const tEdit = Date.now();
+    writeFileSync(join(hubDir, "OWNER_WORKS.md"), "# Owner works\n\n## Setup\n\n- [ ] `set-dns` **Configure DNS** (web)\n- [ ] `set-tls` **Enable TLS** (web)\n");
+    await waitFor(async () => (msgs.some((m) => m.hub?.items?.some((i: any) => i.id === "set-tls")) ? true : undefined), "watch on late hubDir");
+    assert.ok(Date.now() - tEdit < 1500);
+  } finally {
+    ws.close();
+    eng.close();
   }
 });

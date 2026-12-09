@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, type FSWatcher } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
@@ -7,10 +7,11 @@ import { WebSocketServer } from "ws";
 import { Airspace } from "./airspace.ts";
 import { idleSeconds, isAway } from "./away.ts";
 import { decisionKind, Decisions, type HookInput } from "./decisions.ts";
+import { readHub, readHubSnapshot } from "./hub.ts";
 import { parseSubscription, Pusher } from "./push.ts";
 import { State } from "./state.ts";
-import { watchDirs } from "./tailers/tailer.ts";
-import type { Answer, AwayMode, Snapshot } from "./types.ts";
+import { watchDirs, watchHubDir } from "./tailers/tailer.ts";
+import type { Answer, AwayMode, HubAnswer, Snapshot } from "./types.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -63,6 +64,8 @@ export interface EngineOptions {
   accounts?: AccountsApi;
   /** TRACON's own state dir (token, push keys); default ~/.config/tracon */
   stateDir?: string;
+  /** hub folder (`tracon hub init`); defaults to `state.hubDir()` */
+  hubDir?: string;
   /** seconds since the last keyboard/mouse input; tests inject it */
   idle?: () => Promise<number | undefined>;
   /** read for CLAUDE_CONFIG_DIR, TRACON_WINDOW_MIN, TRACON_TIERS, TRACON_QUOTA, TRACON_REMOTE_HOST */
@@ -119,10 +122,19 @@ export async function startEngine(opts: EngineOptions = {}) {
   let mode: AwayMode = "auto";
   let away = false;
 
+  const currentHubDir = () => (opts.hubDir !== undefined ? opts.hubDir || undefined : state.hubDir(env));
+  const currentHub = () => readHubSnapshot(currentHubDir(), state.hubAnswers());
+
   const snap = (): string => {
     const decisions = broker.list();
     const now = Date.now();
-    const s: Snapshot = { flights: air.tick(now, new Set(decisions.map((d) => d.callsign))), accounts: air.accounts(now), decisions, away: { mode, away } };
+    const s: Snapshot = {
+      flights: air.tick(now, new Set(decisions.map((d) => d.callsign))),
+      accounts: air.accounts(now),
+      decisions,
+      away: { mode, away },
+      hub: currentHub(),
+    };
     return JSON.stringify(s);
   };
   // Each message is the whole airspace, so clients also learn when a flight leaves or a decision is answered elsewhere.
@@ -171,9 +183,10 @@ export async function startEngine(opts: EngineOptions = {}) {
     pushHeld();
   }
 
-  async function api(path: string, url: URL, req: IncomingMessage, res: ServerResponse) {
+  async function api(path: string, url: URL, req: IncomingMessage, res: ServerResponse, remote: boolean) {
     const post = req.method === "POST";
     if (path === "/api/flights") return res.writeHead(200, { "content-type": "application/json" }).end(snapshot);
+    if (path === "/api/hub" && req.method === "GET") return json(res, 200, currentHub());
     if (path === "/api/trace") {
       const nodes = air.trace(url.searchParams.get("flight") ?? "");
       return json(res, nodes ? 200 : 404, nodes ? { nodes } : { error: "unknown flight" });
@@ -193,6 +206,23 @@ export async function startEngine(opts: EngineOptions = {}) {
     if (path === "/api/answer") {
       const r = broker.answer(body as Answer);
       return json(res, r === "ok" ? 200 : r === "gone" ? 409 : 400, { result: r });
+    }
+    if (path === "/api/hub/answer") {
+      const dir = currentHubDir();
+      if (!dir) return json(res, 404, { error: "no hub configured" });
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "bad body" });
+      const id = typeof body.id === "string" ? body.id.trim() : "";
+      const answer = typeof body.answer === "string" ? body.answer.trim() : "";
+      if (!id || !answer || answer.length > 4000) return json(res, 400, { error: "id and non-empty answer (max 4000 chars) are required" });
+      const item = readHub(dir).items.find((i) => i.id === id && !i.done);
+      if (!item) return json(res, 404, { error: "unknown or closed hub item" });
+      if (state.hubAnswers().some((a) => a.id === id)) return json(res, 409, { error: "already answered" });
+      const rawDevice = typeof body.device === "string" ? body.device.replace(/[\r\n\t]+/g, " ").trim().slice(0, 64) : "";
+      const device = rawDevice || (remote ? "device" : "local");
+      const entry: HubAnswer = { id, answer, time: new Date().toISOString(), device };
+      state.appendHubAnswer(entry);
+      refresh();
+      return json(res, 200, { ok: true, entry });
     }
     if (path === "/api/away") {
       if (!MODES.has(body?.mode)) return json(res, 400, { error: "mode must be auto, on or off" });
@@ -264,7 +294,7 @@ export async function startEngine(opts: EngineOptions = {}) {
       if (!(isHook || path === "/api/away") || req.method !== "POST" || req.headers.origin) return json(res, 404, { error: "not found" });
       // refused at once, before anything is held: `tracon hook` prints nothing and Claude Code asks at the terminal
       if (!localOk(req)) return json(res, 403, { error: "missing or wrong local secret: run tracon hooks install" });
-      return isHook ? hook(req, res) : api(path, url, req, res);
+      return isHook ? hook(req, res) : api(path, url, req, res, false);
     }
     if (path.startsWith("/hook/")) return json(res, 404, { error: "not found: the hooks moved to the engine's socket; run tracon hooks install" });
     if (path.startsWith("/api/")) {
@@ -273,7 +303,7 @@ export async function startEngine(opts: EngineOptions = {}) {
       if (remote && path === "/api/accounts") return json(res, 403, { error: "accounts can only be changed from the Mac" });
       if (!remote && req.method === "POST" && req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) return json(res, 403, { error: "foreign origin" });
       if (!remote && req.method === "POST" && !localOk(req)) return json(res, 403, { error: "missing or wrong local secret" });
-      return api(path, url, req, res);
+      return api(path, url, req, res, remote);
     }
     let file = opts.uiFiles ? (opts.uiFiles[path] ?? opts.uiFiles["/index.html"]) : resolve(uiDist, "." + path);
     if (!opts.uiFiles && (!file.startsWith(uiDist + sep) || !existsSync(file) || statSync(file).isDirectory())) file = join(uiDist, "index.html");
@@ -340,7 +370,7 @@ export async function startEngine(opts: EngineOptions = {}) {
   }
 
   let pending: NodeJS.Timeout | undefined;
-  const watchers = watchDirs(air.roots(), () => {
+  const scheduleRefresh = () => {
     clearTimeout(pending);
     pending = setTimeout(() => {
       try {
@@ -349,14 +379,30 @@ export async function startEngine(opts: EngineOptions = {}) {
         console.error("tracon: refresh failed:", e); // same guard as the poll: a watch event must not stop the engine
       }
     }, 150);
-  });
+  };
+  const watchers = watchDirs(air.roots(), scheduleRefresh);
+  let watchedHubDir: string | undefined;
+  let hubWatcher: FSWatcher | undefined;
+  const syncHubWatcher = () => {
+    const dir = currentHubDir();
+    if (dir === watchedHubDir && (hubWatcher || !dir)) return;
+    hubWatcher?.close();
+    hubWatcher = undefined;
+    watchedHubDir = dir;
+    if (dir) {
+      hubWatcher = watchHubDir(dir, scheduleRefresh);
+      if (!hubWatcher) watchedHubDir = undefined;
+    }
+  };
+  syncHubWatcher();
   // the poll finds new profiles/sessions, moves time-based states (holding after 60s, leaving the window), reads the
-  // keyboard idle time for auto-away, and lets go of permission prompts the terminal already answered
+  // keyboard idle time for auto-away, lets go of permission prompts the terminal already answered, and attaches to a new hubDir
   const poll = setInterval(async () => {
     try {
       const next = isAway(mode, await idle());
       if (next !== away) setAway(next);
       sweep();
+      syncHubWatcher();
       refresh();
     } catch (e) {
       console.error("tracon: poll failed:", e); // an unreadable transcript must not stop the engine
@@ -371,6 +417,7 @@ export async function startEngine(opts: EngineOptions = {}) {
       clearInterval(poll);
       clearTimeout(pending);
       for (const w of watchers) w.close();
+      hubWatcher?.close();
       broker.release();
       for (const w of sockets) w.close();
       for (const s of servers) s.close(); // closing the socket listener also removes engine.sock

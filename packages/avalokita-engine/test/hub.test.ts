@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { addLogEntry, formatItem, insertInLane, laneFile, parseItem, parseList, projectFor, type HubProject } from "../src/hub.ts";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { addLogEntry, formatItem, insertInLane, laneFile, parseItem, parseList, projectFor, readHubSnapshot, type HubProject } from "../src/hub.ts";
+import { State } from "../src/state.ts";
+
+const tmp = mkdtempSync(join(tmpdir(), "tracon-engine-hub-"));
+after(() => rmSync(tmp, { recursive: true, force: true }));
 
 test("an item line round-trips, metadata in any order", () => {
   const line = "- [ ] `fix-login` **Fix the login loop** (shop, due 2026-12-20, urgent): users bounce after OTP";
@@ -47,4 +54,67 @@ test("laneFile and projectFor", () => {
   assert.equal(projectFor(ps, "/w/a/b/c")?.name, "inner");
   assert.equal(projectFor(ps, "/w/a")?.name, "a");
   assert.equal(projectFor(ps, "/w/ab"), undefined, "a sibling with the same prefix is not inside");
+});
+
+test("State hubAnswers and appendHubAnswer keep 0600 permissions and skip corrupt lines", () => {
+  const dir = mkdtempSync(join(tmp, "state-"));
+  const st = new State(dir);
+  assert.deepEqual(st.hubAnswers(), []);
+
+  const entry = { id: "pick-db", answer: "Use SQLite", time: "2026-12-09T10:00:00.000Z", device: "local" };
+  st.appendHubAnswer(entry);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(dir, "hub-answers.jsonl")).mode & 0o777, 0o600);
+
+  appendFileSync(join(dir, "hub-answers.jsonl"), "\nnot json\n{}\n{\"id\":\"x\"}\n");
+  const second = { id: "ship-it", answer: "Go ahead", time: "2026-12-09T10:01:00.000Z", device: "phone" };
+  st.appendHubAnswer(second);
+  assert.deepEqual(st.hubAnswers(), [entry, second]);
+});
+
+test("readHubSnapshot builds pending counts and filters answers to open items (first answer wins)", () => {
+  assert.deepEqual(readHubSnapshot(undefined, [{ id: "a", answer: "yes", time: "t", device: "local" }]), {
+    items: [],
+    projects: [],
+    pending: {},
+    answers: [],
+  });
+
+  const hub = mkdtempSync(join(tmp, "hub-"));
+  mkdirSync(hub, { recursive: true });
+  writeFileSync(
+    join(hub, "OWNER_WORKS.md"),
+    "# Owner works\n\n## Decisions\n\n- [ ] `pick-db` **Choose DB** (shop): SQLite or Postgres?\n- [x] `old-q` **Already closed** (shop)\n",
+  );
+  writeFileSync(join(hub, "AGENT_WORKS.md"), "# Agent works\n\n## Ready\n\n- [ ] `add-tests` **Add tests** (shop)\n");
+  writeFileSync(
+    join(hub, "projects.json"),
+    JSON.stringify({
+      projects: [
+        { name: "shop", path: "/tmp/shop", cadence: "daily", lastSync: "2026-12-09T09:00:00.000Z" },
+        { name: "docs", path: "/tmp/docs", cadence: "manual" },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(hub, "inbox.jsonl"),
+    [
+      JSON.stringify({ time: "2026-12-09T08:00:00.000Z", project: "shop", cwd: "/tmp/shop" }),
+      JSON.stringify({ time: "2026-12-09T10:00:00.000Z", project: "shop", cwd: "/tmp/shop" }),
+      JSON.stringify({ time: "2026-12-09T11:00:00.000Z", project: "shop", cwd: "/tmp/shop" }),
+      "bad-json-line",
+      JSON.stringify({ time: "2026-12-09T07:00:00.000Z", project: "docs", cwd: "/tmp/docs" }),
+    ].join("\n") + "\n",
+  );
+
+  const a1 = { id: "pick-db", answer: "SQLite", time: "2026-12-09T10:00:00.000Z", device: "local" };
+  const a1Dup = { id: "pick-db", answer: "Postgres", time: "2026-12-09T10:05:00.000Z", device: "device" };
+  const aClosed = { id: "old-q", answer: "stale", time: "2026-12-09T09:00:00.000Z", device: "local" };
+  const aMissing = { id: "gone", answer: "nope", time: "2026-12-09T09:00:00.000Z", device: "local" };
+  const snap = readHubSnapshot(hub, [a1, a1Dup, aClosed, aMissing]);
+
+  assert.equal(snap.dir, hub);
+  assert.equal(snap.items.length, 3);
+  assert.deepEqual(snap.pending, { shop: 2, docs: 1 });
+  assert.deepEqual(snap.answers, [a1]);
 });

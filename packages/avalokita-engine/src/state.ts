@@ -1,16 +1,20 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import webpush, { type PushSubscription } from "web-push";
+import { parseHubAnswers } from "./hub.ts";
+import type { HubAnswer } from "./types.ts";
+
+export type { HubAnswer };
 
 /**
  * TRACON's own files under ~/.config/tracon (TRACON_STATE overrides): the device token, the local secret, the web-push
- * keys, the subscribed devices, where the hub lives (hub.json) and the hooks' socket (engine.sock). The only engine module that writes, and only these
- * names in that directory (scripts/check.sh).
+ * keys, the subscribed devices, where the hub lives (hub.json), queued hub answers (hub-answers.jsonl) and the hooks' socket (engine.sock).
+ * The only engine module that writes, and only these names in that directory (scripts/check.sh).
  */
-type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json" | "hub.json";
+type Name = "token" | "secret" | "vapid.json" | "subscriptions.json" | "accounts.json" | "hub.json" | "hub-answers.jsonl";
 
 /** Constant-time comparison; nothing on disk = nothing is authorized. */
 function same(given: string | undefined, want: string | undefined): boolean {
@@ -57,8 +61,8 @@ export class State {
   }
 
   /** The hub folder (`tracon hub init`); TRACON_HUB overrides. Undefined until one is set up. */
-  hubDir(): string | undefined {
-    if (process.env.TRACON_HUB) return process.env.TRACON_HUB;
+  hubDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+    if (env.TRACON_HUB) return env.TRACON_HUB;
     try {
       const dir = JSON.parse(this.read("hub.json") ?? "{}").dir;
       return typeof dir === "string" && dir ? dir : undefined;
@@ -69,6 +73,17 @@ export class State {
 
   setHubDir(dir: string): void {
     this.write("hub.json", JSON.stringify({ dir }));
+  }
+
+  /** Appends an owner's queued hub decision answer to `hub-answers.jsonl` (0600 inside 0700 state dir). */
+  appendHubAnswer(entry: HubAnswer): void {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(this.dir, "hub-answers.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+  }
+
+  /** Reads queued hub decision answers from `hub-answers.jsonl`, skipping blank or corrupt lines. */
+  hubAnswers(): HubAnswer[] {
+    return parseHubAnswers(this.read("hub-answers.jsonl") ?? "");
   }
 
   token(): string | undefined {

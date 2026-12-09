@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { HubAnswer } from "./types.ts";
 
 /**
  * The hub: a folder of plain markdown lists that people and agents share (OWNER_WORKS.md, AGENT_WORKS.md, LOG.md),
@@ -169,4 +170,62 @@ export interface Hub {
 export function readHub(dir: string): Hub {
   const items = (["owner", "agent"] as const).flatMap((f) => parseList(read(join(dir, FILES[f])) ?? "", f).map(({ line, ...it }) => it));
   return { dir, items, projects: readProjects(dir) };
+}
+
+export interface HubSnapshot {
+  dir?: string;
+  items: HubItem[];
+  projects: HubProject[];
+  pending: Record<string, number>;
+  answers: HubAnswer[];
+}
+
+/** Parses `hub-answers.jsonl` lines, skipping blank, corrupt, or incomplete entries. */
+export function parseHubAnswers(raw: string): HubAnswer[] {
+  return raw.split("\n").flatMap((l) => {
+    if (!l.trim()) return [];
+    try {
+      const x = JSON.parse(l) as Partial<HubAnswer> | null;
+      if (
+        x &&
+        typeof x === "object" &&
+        typeof x.id === "string" &&
+        x.id.trim().length > 0 &&
+        typeof x.answer === "string" &&
+        x.answer.trim().length > 0 &&
+        typeof x.time === "string" &&
+        typeof x.device === "string"
+      ) {
+        return [{ id: x.id, answer: x.answer, time: x.time, device: x.device }];
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** First queued answer per currently open item (optionally scoped to one project or items without a project). */
+export function filterOpenAnswers(items: HubItem[], answers: HubAnswer[], project?: string): HubAnswer[] {
+  const open = new Set(
+    items
+      .filter((i) => !i.done && (project === undefined || !i.project || i.project === project))
+      .map((i) => i.id),
+  );
+  const seen = new Set<string>();
+  const out: HubAnswer[] = [];
+  for (const a of answers) {
+    if (!open.has(a.id) || seen.has(a.id)) continue;
+    seen.add(a.id);
+    out.push(a);
+  }
+  return out;
+}
+
+/** Read-only snapshot of the hub for the UI and API; empty when no hub is configured. */
+export function readHubSnapshot(dir: string | undefined, answers: HubAnswer[] = []): HubSnapshot {
+  if (!dir) return { items: [], projects: [], pending: {}, answers: [] };
+  const { items, projects } = readHub(dir);
+  const pending = Object.fromEntries(projects.map((p) => [p.name, pendingEvents(dir, p).length]));
+  return { dir, items, projects, pending, answers: filterOpenAnswers(items, answers) };
 }

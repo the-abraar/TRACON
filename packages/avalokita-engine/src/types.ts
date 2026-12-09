@@ -1,3 +1,6 @@
+import type { HubSnapshot } from "./hub.ts";
+export type { HubFile, HubItem, HubProject, HubSnapshot } from "./hub.ts";
+
 // FlightPacket is copied verbatim from PLAN.md section 3.3; the UI imports this file too.
 export type FlightState = "preflight" | "cruising" | "tool_executing" | "holding" | "landed" | "aborted";
 export type ToolAction = "read" | "write" | "bash" | "subagent" | "other";
@@ -123,10 +126,19 @@ export interface Account {
   updatedAt?: string;
 }
 
+/** An owner's answer queued in the TRACON UI for a hub item (`hub-answers.jsonl`). */
+export interface HubAnswer {
+  id: string;
+  answer: string;
+  time: string;
+  device: string;
+}
+
 /** Every WebSocket message and GET /api/flights. */
 export interface Snapshot {
   flights: FlightPacket[];
   accounts: Account[];
   decisions: Decision[];
   away: { mode: AwayMode; away: boolean };
+  hub?: HubSnapshot;
 }
