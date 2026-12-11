@@ -129,7 +129,7 @@ export function FlightDag({ flight, theme, onClose }: { flight: FlightPacket; th
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
-              colorMode={theme}
+              forceColorMode={theme}
               fitView
               fitViewOptions={{ nodes: focus, maxZoom: 1 }}
               minZoom={0.1}

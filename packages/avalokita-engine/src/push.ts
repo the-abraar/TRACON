@@ -1,4 +1,4 @@
-import webpush, { type PushSubscription } from "web-push";
+import { sendNotification, type PushSubscription } from "web-push";
 import type { State } from "./state.ts";
 import type { Decision } from "./types.ts";
 
@@ -56,7 +56,7 @@ export class Pusher {
     const dead = new Set<string>();
     await Promise.all(
       subs.map((s) =>
-        webpush.sendNotification(s, payload, { TTL: 3600, urgency: "high", vapidDetails: { subject: SUBJECT, publicKey, privateKey } }).catch((e: { statusCode?: number }) => {
+        sendNotification(s, payload, { TTL: 3600, urgency: "high", vapidDetails: { subject: SUBJECT, publicKey, privateKey } }).catch((e: { statusCode?: number }) => {
           if (e.statusCode === 404 || e.statusCode === 410) dead.add(s.endpoint);
         }),
       ),

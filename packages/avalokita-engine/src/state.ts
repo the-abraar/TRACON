@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameS
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import webpush, { type PushSubscription } from "web-push";
+import { generateVAPIDKeys, type PushSubscription } from "web-push";
 import { parseHubAnswers } from "./hub.ts";
 import { parseRuleAnswers, parseRules } from "./rules.ts";
 import type { HubAnswer, PermissionRule, RuleAnswer } from "./types.ts";
@@ -195,7 +195,7 @@ export class State {
     } catch {
       /* first run: generate below */
     }
-    const k = webpush.generateVAPIDKeys();
+    const k = generateVAPIDKeys();
     this.write("vapid.json", JSON.stringify(k));
     return k;
   }
