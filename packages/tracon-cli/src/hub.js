@@ -283,7 +283,8 @@ export function isDue(hubDir, project, git = defaultGit, stateDir, now = new Dat
   return box.events.length > 0 || box.commits.length > 0 || box.answers.length > 0;
 }
 
-const SYNC_COMMANDS = new Set(["node", "tracon"]);
+// Linux: Node 24 names its main thread, so `ps -o comm=` prints "MainThread" for a node process
+const SYNC_COMMANDS = new Set(["node", "tracon", "MainThread"]);
 const SYNC_PID_TOLERANCE_MS = 5000;
 
 const defaultSyncProbe = {

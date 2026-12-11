@@ -76,7 +76,8 @@ export interface ProcessProbe {
 }
 
 const CLAUDE_STARTED_TOLERANCE_MS = 120_000;
-const CLAUDE_COMMANDS = new Set(["claude", "node"]);
+// Linux: Node 24 names its main thread, so `ps -o comm=` prints "MainThread" for a node process
+const CLAUDE_COMMANDS = new Set(["claude", "node", "MainThread"]);
 
 const defaultProbe: Required<ProcessProbe> = {
   kill0: (pid) => {
