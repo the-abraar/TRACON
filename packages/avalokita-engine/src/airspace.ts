@@ -183,6 +183,17 @@ export class Airspace {
     return false;
   }
 
+  /**
+   * Whether a session's turn ended after `since`, so a prompt it showed then is over. Not while a subagent runs: the prompt
+   * may be the subagent's, and a background one outlives the turn.
+   * shortcut: a subagent killed mid-call reads as running until it leaves the window; upgrade if the hook body names the asker.
+   */
+  turnEnded(transcriptPath: string, since: number): boolean {
+    const main = this.tracked.get(transcriptPath);
+    if (!main?.flight.turns.some((t) => t.node.end !== undefined && t.node.end > since)) return false;
+    return ![...this.tracked.values()].some((c) => c.t.parentPath === transcriptPath && this.inWindow(c, since) && c.flight.state(since) !== "landed");
+  }
+
   /** Execution DAG for one flight: its turns and tools, plus Claude subagents hung off the call that spawned them. */
   trace(callsign: string, now = Date.now()): TraceNode[] | undefined {
     const path = this.paths.get(callsign);

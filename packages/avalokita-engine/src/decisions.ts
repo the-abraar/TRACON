@@ -121,11 +121,16 @@ export class Decisions {
    * Releases holds past HOLD_MAX_MS, and permission holds the terminal already answered: Claude Code shows its own dialog
    * alongside a PermissionRequest hook and does not cancel the hook when you answer there, so the transcript is the only
    * sign. `waiting` says whether the transcript shows the call still unanswered; a hold is released once it was and no longer is.
+   * A line that lands after the answer is never seen waiting, so a turn that `ended` after the prompt lets it go too.
    * Prompts left to the terminal follow the same rule, and a hold that expires while still unanswered becomes one.
    * shortcut: nothing reports an approval given at the terminal, so that call reads as holding until its result is written;
    * upgrade when Claude Code exposes the answer.
    */
-  sweep(now: number, waiting: (transcriptPath: string, tool: string, input: Record<string, unknown>) => boolean): void {
+  sweep(
+    now: number,
+    waiting: (transcriptPath: string, tool: string, input: Record<string, unknown>) => boolean,
+    ended: (transcriptPath: string, since: number) => boolean = () => false,
+  ): void {
     for (const h of [...this.held.values()]) {
       if (now - h.d.createdAt > HOLD_MAX_MS) {
         if (h.d.kind === "permission" && h.seen && waiting(h.transcriptPath, h.d.tool, h.d.input))
@@ -135,11 +140,11 @@ export class Decisions {
       }
       if (h.d.kind !== "permission") continue;
       if (waiting(h.transcriptPath, h.d.tool, h.d.input)) h.seen = true;
-      else if (h.seen) this.finish(h);
+      else if (h.seen || ended(h.transcriptPath, h.d.createdAt)) this.finish(h);
     }
     for (const t of [...this.atTerminal]) {
       if (waiting(t.transcriptPath, t.tool, t.input)) t.seen = true;
-      else if (t.seen || now - t.createdAt > HOLD_MAX_MS) {
+      else if (t.seen || ended(t.transcriptPath, t.createdAt) || now - t.createdAt > HOLD_MAX_MS) {
         this.atTerminal.delete(t);
         this.onChange();
       }

@@ -184,7 +184,7 @@ export async function startEngine(opts: EngineOptions = {}) {
   syncHubWatcher();
   snapshot = snap();
 
-  const sweep = () => broker.sweep(Date.now(), (tp, tool, input) => air.waiting(tp, tool, input));
+  const sweep = () => broker.sweep(Date.now(), (tp, tool, input) => air.waiting(tp, tool, input), (tp, since) => air.turnEnded(tp, since));
   const pushHeld = () => {
     if (away) for (const d of broker.unpushed()) void pusher.send(d);
   };

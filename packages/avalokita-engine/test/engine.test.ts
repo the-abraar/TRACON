@@ -308,6 +308,26 @@ test("airspace: discovers, tails and normalizes both runtimes end to end", () =>
   assert.notEqual(landed.id, cl!.id);
 });
 
+test("airspace: a turn that ended after a prompt ends it, unless a subagent is still running", () => {
+  const home = mkdtempSync(join(tmp, "ended-"));
+  const proj = join(home, ".claude", "projects", "-repo");
+  const s = "cccc0000-1111-2222-3333-444455556666";
+  const tp = join(proj, `${s}.jsonl`), sub = join(proj, s, "subagents", "agent-s1.jsonl");
+  const line = (ts: number, side: boolean, content: object, stop?: string) =>
+    JSON.stringify({ type: "assistant", isSidechain: side, timestamp: new Date(ts).toISOString(), message: { id: `m${ts}`, content: [content], stop_reason: stop } }) + "\n";
+  const read = { type: "tool_use", id: "r", name: "Read", input: {} }, done = { type: "text", text: "Done." };
+  mkdirSync(join(proj, s, "subagents"), { recursive: true });
+  writeFileSync(tp, line(T0, false, read) + line(T0 + 2_000, false, done, "end_turn"));
+  writeFileSync(sub, line(T0 + 500, true, read));
+  const air = new Airspace({ home, windowMs: 60_000, env: {} });
+  const ended = (since: number) => (air.tick(T0 + 3_000), air.turnEnded(tp, since));
+  assert.equal(ended(T0 + 1_000), false, "the prompt may be the running subagent's");
+  appendFileSync(sub, line(T0 + 2_500, true, done, "end_turn"));
+  assert.equal(ended(T0 + 1_000), true);
+  assert.equal(ended(T0 + 2_000), false, "that turn ended before the prompt");
+  assert.equal(air.turnEnded("/none.jsonl", T0), false);
+});
+
 test("airspace TCAS: sessions writing the same file collide; a session and its own subagent do not", () => {
   const home = mkdtempSync(join(tmp, "tcas-"));
   const proj = join(home, ".claude", "projects", "-repo");
@@ -1214,6 +1234,17 @@ test("server rules: deny-only rules reply/log immediately, terminal skips phone,
     assert.equal(s1.ruleAnswers[1].action, "terminal");
     assert.equal(statSync(join(stateDir, "rule-answers.jsonl")).mode & 0o777, 0o600);
     assert.equal(st.ruleAnswers().length, 2);
+
+    // the fixture's subagent is still in a Grep call; end it, since a running one could own the next prompt
+    const sub = { type: "assistant", isSidechain: true, timestamp: new Date().toISOString(), message: { id: "m-s", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } };
+    appendFileSync(join(tp.slice(0, -".jsonl".length), "subagents", "agent-x1.jsonl"), JSON.stringify(sub) + "\n");
+    // answered before any sweep saw the call: its lines come late and together, and the end of the turn ends the holding state
+    const late = { hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Write", tool_input: { file_path: "/etc/late" } };
+    assert.equal(await (await hookReq(late)).text(), "");
+    assert.equal(await state(), "holding");
+    const at = (type: string, content: object, extra = {}) => JSON.stringify({ type, timestamp: new Date().toISOString(), message: { id: "m-l", role: type, content: [content], ...extra } }) + "\n";
+    appendFileSync(tp, at("assistant", { type: "tool_use", id: "w2", name: "Write", input: late.tool_input }) + at("user", { type: "tool_result", tool_use_id: "w2", content: "ok" }) + at("assistant", { type: "text", text: "Done." }, { stop_reason: "end_turn" }));
+    await waitFor(async () => ((await state()) !== "holding" ? true : undefined), "the end of the turn to end the holding state");
 
     // 3. question/plan prompts ignore rules.json even when input text matches a rule pattern
     const qPending = preReq({
