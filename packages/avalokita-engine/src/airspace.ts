@@ -78,7 +78,7 @@ export class Airspace {
   private profiles = () => claudeProfiles(this.home, this.env).filter((p) => !this.hidden.has(`claude:${p.name}`));
   private agyAccounts = () => agyHomes(this.home).filter((h) => !this.hidden.has(`agy:${h.name}`) && (h.name !== "" || existsSync(h.brain)));
 
-  /** `held`: callsigns with a decision held open by a hook; they are holding for certain, whatever the transcript says. */
+  /** `held`: callsigns whose hook reported a prompt nobody has answered; they are holding for certain unless the process died. */
   tick(now = Date.now(), held: ReadonlySet<string> = new Set()): FlightPacket[] {
     for (const p of this.profiles()) {
       const live = claudeLiveSessions(p.dir);
@@ -134,7 +134,7 @@ export class Airspace {
         const pct = quota.get(quotaFile);
         if (pct !== undefined) p = { ...p, fuelMetrics: { ...p.fuelMetrics, quotaPercentage: pct } };
       }
-      if (held.has(p.flightCallsign)) p = { ...p, flightState: "holding" };
+      if (held.has(p.flightCallsign) && p.flightState !== "aborted") p = { ...p, flightState: "holding" };
       const old = this.prev.get(p.flightCallsign);
       if (old && JSON.stringify({ ...old, id: "" }) === JSON.stringify({ ...p, id: "" })) p = old; // unchanged: keep its event id
       this.prev.set(p.flightCallsign, p);

@@ -49,9 +49,20 @@ interface Held {
   pushed: boolean;
 }
 
+/** A permission prompt the hook reported and only the terminal can answer now. */
+interface AtTerminal {
+  callsign: string;
+  transcriptPath: string;
+  tool: string;
+  input: Record<string, unknown>;
+  createdAt: number;
+  seen: boolean;
+}
+
 /** Hook calls held open for a remote answer. Every change calls onChange so the snapshot goes out. */
 export class Decisions {
   private held = new Map<string, Held>();
+  private atTerminal = new Set<AtTerminal>();
   private onChange: () => void;
 
   constructor(onChange: () => void) {
@@ -63,6 +74,17 @@ export class Decisions {
     this.held.set(d.id, { d, transcriptPath: input.transcript_path, reply, seen: false, pushed: false });
     this.onChange();
     return d;
+  }
+
+  /** A permission prompt a rule keeps at the terminal: nothing to answer here, but its flight is holding until it is answered there. */
+  leaveToTerminal(input: HookInput, callsign: string, now = Date.now()): void {
+    this.atTerminal.add({ callsign, transcriptPath: input.transcript_path, tool: input.tool_name, input: input.tool_input ?? {}, createdAt: now, seen: false });
+    this.onChange();
+  }
+
+  /** Callsigns waiting on you, here or at the terminal. */
+  holding(): Set<string> {
+    return new Set([...this.held.values()].map((h) => h.d.callsign).concat([...this.atTerminal].map((t) => t.callsign)));
   }
 
   answer(a: Answer): "ok" | "gone" | "invalid" {
@@ -99,16 +121,28 @@ export class Decisions {
    * Releases holds past HOLD_MAX_MS, and permission holds the terminal already answered: Claude Code shows its own dialog
    * alongside a PermissionRequest hook and does not cancel the hook when you answer there, so the transcript is the only
    * sign. `waiting` says whether the transcript shows the call still unanswered; a hold is released once it was and no longer is.
+   * Prompts left to the terminal follow the same rule, and a hold that expires while still unanswered becomes one.
+   * shortcut: nothing reports an approval given at the terminal, so that call reads as holding until its result is written;
+   * upgrade when Claude Code exposes the answer.
    */
   sweep(now: number, waiting: (transcriptPath: string, tool: string, input: Record<string, unknown>) => boolean): void {
     for (const h of [...this.held.values()]) {
       if (now - h.d.createdAt > HOLD_MAX_MS) {
+        if (h.d.kind === "permission" && h.seen && waiting(h.transcriptPath, h.d.tool, h.d.input))
+          this.atTerminal.add({ callsign: h.d.callsign, transcriptPath: h.transcriptPath, tool: h.d.tool, input: h.d.input, createdAt: h.d.createdAt, seen: true });
         this.finish(h);
         continue;
       }
       if (h.d.kind !== "permission") continue;
       if (waiting(h.transcriptPath, h.d.tool, h.d.input)) h.seen = true;
       else if (h.seen) this.finish(h);
+    }
+    for (const t of [...this.atTerminal]) {
+      if (waiting(t.transcriptPath, t.tool, t.input)) t.seen = true;
+      else if (t.seen || now - t.createdAt > HOLD_MAX_MS) {
+        this.atTerminal.delete(t);
+        this.onChange();
+      }
     }
   }
 

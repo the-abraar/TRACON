@@ -78,6 +78,19 @@ test("broker: hold, answer once, release, drop, and the sweep", () => {
   b.sweep(HOLD_MAX_MS + 1, () => true);
   assert.equal(b.answer({ id: old.id, kind: "question", answers: {} }), "gone", "expired before Claude Code's hook timeout");
 
+  // unanswered prompts only the terminal can answer keep the flight holding: an expired hold, and one a rule left there
+  b.hold(hook("Bash", { command: "ls" }, "PermissionRequest"), "permission", "CL-T", (r) => replies.push(r), 0);
+  waiting = true;
+  b.sweep(1, () => waiting);
+  b.sweep(HOLD_MAX_MS + 1, () => waiting);
+  b.leaveToTerminal(hook("Write", { file_path: "/x" }, "PermissionRequest"), "CL-R", HOLD_MAX_MS + 1);
+  assert.equal(b.list().length, 0);
+  b.sweep(3 * HOLD_MAX_MS, () => waiting);
+  assert.deepEqual([...b.holding()], ["CL-T", "CL-R"]);
+  waiting = false;
+  b.sweep(3 * HOLD_MAX_MS, () => waiting);
+  assert.equal(b.holding().size, 0);
+
   const gone = b.hold(hook("Bash", { command: "ls" }, "PermissionRequest"), "permission", "CL-T", () => assert.fail("no reply to a closed request"));
   b.drop(gone.id);
   assert.equal(b.list().length, 0);
