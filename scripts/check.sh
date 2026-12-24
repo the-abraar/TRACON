@@ -28,10 +28,11 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const OWNERS = [
-  { owner: "packages/avalokita-engine/src/state.ts", files: ["vapid.json", "subscriptions.json", "accounts.json", "hub.json", "hub-answers.jsonl", "rule-answers.jsonl", "rules.json", "engine.sock"], pathNames: ["token", "secret"] },
+  { owner: "packages/avalokita-engine/src/state.ts", files: ["devices.json", "vapid.json", "subscriptions.json", "accounts.json", "hub.json", "hub-answers.jsonl", "rule-answers.jsonl", "rules.json", "engine.sock"], pathNames: ["token", "secret"] },
   { owner: "packages/tracon-cli/src/hub.js", files: ["OWNER_WORKS.md", "AGENT_WORKS.md", "LOG.md", "projects.json", "inbox.jsonl", "hub-sync.lock"] },
   { owner: "packages/tracon-cli/src/hooks.js", files: ["settings.json"] },
   { owner: "packages/tracon-cli/src/accounts.js", files: [".zshrc"] },
+  { owner: "packages/tracon-cli/src/messages.js", files: ["messages.jsonl"] },
   { owner: "packages/tracon-cli/src/service.js", files: [".plist", "com.blackbird.tracon.plist", "com.blackbird.tracon.sync.plist"], idents: ["LABEL", "SYNC_LABEL"] },
 ];
 

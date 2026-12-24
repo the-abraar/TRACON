@@ -114,7 +114,7 @@ export function SettingsPanel({ alerts, theme, away, settings, update }: {
             <li>Open the link on the phone. On iPhone, Add to Home Screen first, open TRACON from there and paste the link into its pair form.</li>
             <li>Turn on Phone push on the phone.</li>
           </ol>
-          <p className="mt-1">Anyone with the link can answer your sessions. Revoke every device with <code className="text-slate-200">tracon pair --rotate</code>.</p>
+          <p className="mt-1">One link per device: run <code className="text-slate-200">tracon pair</code> again for the next one. Anyone with a link can answer your sessions. Revoke a device with <code className="text-slate-200">tracon devices list</code> and <code className="text-slate-200">tracon devices revoke</code>.</p>
         </details>
       </div>
     </section>

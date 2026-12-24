@@ -93,19 +93,19 @@ Tracon maps the chaos of multi-agent development directly to airport radar opera
 | Aviation Concept | Agent Equivalent in Tracon |
 | :--- | :--- |
 | **Aircraft (Flight)** | An active agent CLI session (e.g. `Flight CL-A`, `Flight CL-B`, `Flight AGY-01`). |
-| **Transponder / Squawk Code** | The identity tag distinguishing accounts (e.g. `Squawk 20` for Pro vs `Squawk 100` for Max). |
+| **Transponder / Squawk Code** | The identity tag distinguishing accounts (e.g. `SQ-20` for Pro, `SQ-100` for Team, `SQ-MAX` for Max). |
 | **Drones / Escort Craft** | Subagents spawned by a parent agent (e.g. an `agy` `research` subagent). |
 | **Holding Pattern** ⚠️ | An agent blocked waiting for human input, approval, or bash confirmation (`y/n`). |
 | **Fuel Gauge / Burn Rate** | Token usage velocity and pacing toward hourly/daily rate-limit exhaustion. |
-| **Bingo Fuel Warning** 🚨 | Quota alert when an account approaches rate-limit ceiling. |
+| **Bingo Fuel Warning** 🚨 | Quota alert when an account approaches rate-limit ceiling (not built yet; today a card offers a handover past a set quota percentage). |
 | **TCAS / Collision Alert** ⚡ | Warning triggered when two independent agents attempt to modify the same file or worktree. |
-| **Touchdown / Landed** ✅ | Task successfully completed, tests passing, or Pull Request opened. |
+| **Touchdown / Landed** ✅ | The agent finished its turn and is idle. TRACON doesn't check whether the work succeeded. |
 
 ---
 
 ## 🎛️ Dual-Interface Experience (planned)
 
-Built today: the fleet radar (one live card per session), the per-flight Execution DAG with latency and token badges, Holding Pattern alerts (chime plus system notification), TCAS file-collision warnings, and a quota gauge fed by a status-line usage mirror (`TRACON_QUOTA`). The File Attention Heatmap, Branch Cost diffs, the Ops Lounge and Bingo Fuel forecasting below are not built yet (see [judge.md](judge.md)).
+Built today: the fleet radar (one live card per session), the per-flight Execution DAG with latency and token badges, Holding Pattern alerts (chime plus system notification), TCAS file-collision warnings, a quota gauge fed by a status-line usage mirror (`TRACON_QUOTA`), the Partner App and the Hub tab. The File Attention Heatmap, Branch Cost diffs, the Ops Lounge and Bingo Fuel forecasting below are not built yet (see [judge.md](judge.md)).
 
 Tracon features a dual-mode presentation layer suited for both deep technical analysis and ambient side-monitor awareness:
 
@@ -219,7 +219,7 @@ tracon service uninstall   # stop and remove both LaunchAgent plists
 ### Using the Flight Deck
 
 - **Fleet bar**: flights on the radar, how many are airborne or holding, and the total burn rate.
-- **Flight cards**: one per session active in the last 30 minutes (or with a live pid): callsign, squawk (plan), state, the tool in flight, subagents, burn rate and token totals. A holding flight pulses amber.
+- **Flight cards**: one per session active in the last 30 minutes (or with a live pid): callsign, squawk (plan), state, the tool in flight, subagents, burn rate and token totals. A holding flight pulses amber: a question or plan is waiting, or the hooks (`tracon hooks install`, see [Partner App](#-partner-app-answer-from-anywhere)) reported a permission prompt nobody has answered. Without the hooks, a Claude permission prompt doesn't show as holding. A permission you allow at the terminal reads as holding until that call finishes. Antigravity has no hook, so there a tool call silent for 60 s counts as holding, long builds included.
 - **VIEW DAG**: opens that flight's execution DAG above the cards. Each turn is a column (turns chain left to right); its tool calls hang below in order, parallel calls fan out from the same parent, and Claude subagents hang off the `Agent`/`Task` call that spawned them. Badges show latency (or `running`) and tokens per turn and subagent. Pan, zoom and the minimap reach older turns; hover a node for its full path or command. The DAG refreshes whenever the engine sends a new packet for that flight.
 - **Holding alerts** (left rail, Settings menu): off by default. Switch it on once to allow the chime and notifications (the browser asks for notification permission). From then on, a flight that enters holding plays a two-tone chime and shows a system notification, at most once per flight every 2 minutes. The tab title always shows the holding count, e.g. `(1) HOLDING · TRACON ATC`. Alerts need the Flight Deck tab open (it can be in the background); after a reload, the chime starts working again on your first click on the page.
 
@@ -234,7 +234,7 @@ Optional environment variables:
 **Handover**: when a session's 5-hour quota passes the threshold, its card offers "OUT OF TOKENS? HAND OVER". It copies a markdown brief (working directory, state and tool in flight, recent turns, transcript path, the Claude memory folder and its `MEMORY.md` index) to paste into a new session or another agent. The same text is `GET /api/handover?flight=<callsign>`. It needs a quota reading, so only profiles with a `TRACON_QUOTA` mirror get the button.
 - `TRACON_WINDOW_MIN=30`: how long after its last transcript line a session stays on the radar.
 - `TRACON_PORT=4040` (also read by `tracon status`), and `CLAUDE_CONFIG_DIR` (also scanned).
-- `TRACON_REMOTE_PORT=4041`: the listener `tailscale serve` publishes to paired devices. It answers only requests whose `Host` is loopback or a `*.ts.net` name; `TRACON_REMOTE_HOST=deck.example,other.example` replaces the `*.ts.net` rule if you put another front end before it. `TRACON_STATE=~/.config/tracon`: the device token, the local secret, web-push keys, subscribed devices, hidden accounts (`accounts.json`), hub pointer (`hub.json`), queued hub answers (`hub-answers.jsonl`), periodic sync lock (`hub-sync.lock`), settings backups and the hooks' socket `engine.sock`. Set it before `tracon hooks install` or `tracon setup`, which pin a non-default one. Keep the path short: on macOS `<TRACON_STATE>/engine.sock` must stay under 104 bytes, or the engine won't start. Set `TRACON_HUB` to override the hub directory stored in `<TRACON_STATE>/hub.json`.
+- `TRACON_REMOTE_PORT=4041`: the listener `tailscale serve` publishes to paired devices. It answers only requests whose `Host` is loopback or a `*.ts.net` name; `TRACON_REMOTE_HOST=deck.example,other.example` replaces the `*.ts.net` rule if you put another front end before it. `TRACON_STATE=~/.config/tracon`: the paired devices (`devices.json`, token hashes only), the local secret, web-push keys, subscribed devices, hidden accounts (`accounts.json`), hub pointer (`hub.json`), queued hub answers (`hub-answers.jsonl`), periodic sync lock (`hub-sync.lock`), settings backups and the hooks' socket `engine.sock`. Set it before `tracon hooks install` or `tracon setup`, which pin a non-default one. Keep the path short: on macOS `<TRACON_STATE>/engine.sock` must stay under 104 bytes, or the engine won't start. Set `TRACON_HUB` to override the hub directory stored in `<TRACON_STATE>/hub.json`.
 
 For UI work, `npm run dev:ui` serves the deck through Vite and proxies to a running engine.
 
@@ -274,23 +274,32 @@ Leave long sessions running on the Mac at home, and answer them from your phone,
 - `AUTO` (default): away after 3 minutes without keyboard or mouse input on the Mac. Touch the Mac and every held question or plan goes back to its terminal dialog.
 - `AWAY` / `AT DESK`: pin it (`tracon away on|off|auto`, or the "Who answers prompts" group in the left rail's Settings menu).
 
-Permission prompts are always listed: Claude Code shows its own dialog at the same time, and whichever answers first wins. Each one is pushed to your devices only while you are away. If the engine is not running, every prompt behaves exactly as without TRACON. If it is running but stops answering (stopped with Ctrl-Z, a debugger, a wedged process), `tracon hook` gives up 15 s after the engine's last byte (it sends a space every 5 s while it holds a prompt) and the terminal dialog appears.
+Permission prompts are listed whether you are away or not (except those a rule you wrote in `<TRACON_STATE>/rules.json` denies or leaves to the terminal): Claude Code shows its own dialog at the same time, and whichever answers first wins. Each one is pushed to your devices only while you are away. If the engine is not running, every prompt behaves exactly as without TRACON. If it is running but stops answering (stopped with Ctrl-Z, a debugger, a wedged process), `tracon hook` gives up 15 s after the engine's last byte (it sends a space every 5 s while it holds a prompt) and the terminal dialog appears.
 
 **Setup** (once):
 1. Install [Tailscale](https://tailscale.com/download) on the Mac and on each device, signed in to the same tailnet. Nothing is exposed to the internet.
 2. `tracon start` (keep it running; keep the Mac awake, e.g. with [Caffeinate-my-mac](https://github.com/the-abraar/Caffeinate-my-mac)).
 3. `tracon hooks install`: adds two command hooks (`tracon hook pre-tool-use` and `tracon hook permission-request`, with the absolute path of this `tracon`) to every profile's `settings.json` (backups go to `~/.config/tracon/backups`), and rotates the local secret. New sessions use them; `tracon hooks uninstall` removes exactly those two. **Installed hooks before 2026-11? Run `tracon hooks install` again** (and re-run it after moving the checkout or node): the old HTTP hooks to `127.0.0.1:4040/hook/*` get a 404 now, so every prompt stays at the terminal until you do. Installing removes the old ones.
-4. `tracon pair`: prints the `tailscale serve` line to run once, then a link and QR code. Open it on each device:
-   - **iPhone/iPad**: Safari > Share > Add to Home Screen, open TRACON from the Home Screen, turn on Phone push in the Settings menu (web push on iOS works only from the Home Screen app).
+4. `tracon pair`: prints the `tailscale serve` line to run once, then a link and QR code for one device. Run it again for each other device; `--name "work laptop"` labels it in `tracon devices list`. Open the link:
+   - **iPhone/iPad**: Safari > Share > Add to Home Screen, then open TRACON from the Home Screen and paste the link into its pair form: the Home Screen app has its own storage, so opening the link in Safari doesn't pair it. Copy the link from the terminal, not from Safari, which drops the token from the address. Then turn on Phone push in the Settings menu (web push on iOS works only from the Home Screen app).
    - **Android, Windows, Linux, macOS**: open the link in Chrome or Edge, Install app, then turn on Phone push in the Settings menu.
 
-**Security**: the hooks are served only on a Unix socket, `~/.config/tracon/engine.sock`, in a directory only your user can open (mode 0700); neither TCP port serves `/hook/*`, so a program that grabs port 4040 first gets no prompts and no secret. `tracon away` also talks to the engine over that socket, never TCP; with no engine on it, it says so and exits 1. Every hook call and every state-changing request to the local port (answers, away mode, push sign-up) must carry a random local secret kept in `~/.config/tracon/secret` (mode 0600): `tracon hook` and the CLI read that file, and the Flight Deck gets it in the page the engine serves, so a website or a stray script can't approve a prompt with a blind POST. No secret is written into `settings.json`. `tracon secret rotate` makes a new one (so does every `tracon hooks install`); reload open Flight Deck pages afterwards. The live socket (`/ws`) needs the secret too, sent as a WebSocket subprotocol, so a page served by another local server (a dev server, a notebook) can't read your sessions, and the deck's page is served with `Cache-Control: no-store`. It does not stop a program running as your own user, which can read that file or load the deck. The remote port (`127.0.0.1:4041`, published by `tailscale serve` with HTTPS on your tailnet only) needs the device token from `tracon pair` on every request (the deck sends it as a header, and as a subprotocol on the socket, never in a URL). Anyone with the pairing link can approve commands on your Mac: keep it private, and `tracon pair --rotate` to sign out every device and stop all pushes (a device you pair again gets pushes again once it opens the app). Web pushes are encrypted end to end, but they show on lock screens, so they carry only the callsign and one short line: the first line of a question or of a plan, or the tool's name for a permission prompt (never the command or tool input), plus `(outside sandbox)` when the call asks to skip the sandbox and the path a `Read`, `Grep` or `Glob` would read.
+**Security**: the hooks are served only on a Unix socket, `~/.config/tracon/engine.sock`, in a directory only your user can open (mode 0700); neither TCP port serves `/hook/*`, so a program that grabs port 4040 first gets no prompts and no secret. `tracon away` also talks to the engine over that socket, never TCP; with no engine on it, it says so and exits 4. Every hook call and every state-changing request to the local port (answers, away mode, push sign-up) must carry a random local secret kept in `~/.config/tracon/secret` (mode 0600): `tracon hook` and the CLI read that file, and the Flight Deck gets it in the page the engine serves, so a website or a stray script can't approve a prompt with a blind POST. No secret is written into `settings.json`. `tracon secret rotate` makes a new one (so does every `tracon hooks install`); reload open Flight Deck pages afterwards. The live socket (`/ws`) needs the secret too, sent as a WebSocket subprotocol, so a page served by another local server (a dev server, a notebook) can't read your sessions, and the deck's page is served with `Cache-Control: no-store`. It does not stop a program running as your own user, which can read that file or load the deck. The remote port (`127.0.0.1:4041`, published by `tailscale serve` with HTTPS on your tailnet only) needs a device token from `tracon pair` on every request (the deck sends it as a header, and as a subprotocol on the socket, never in a URL). Each `tracon pair` makes a new token for one device and stores only its SHA-256 hash in `~/.config/tracon/devices.json`, so a link can't be shown twice. Anyone with a pairing link can approve commands on your Mac: keep it private. Lost a phone or a link? `tracon devices list`, then `tracon devices revoke <id>`: its token is refused at once, its open socket is cut within about 2 seconds and its pushes stop, while the other devices stay paired. `tracon pair --rotate` signs out every device and stops all pushes (a device you pair again gets pushes again once it opens the app). Web pushes are encrypted end to end, but they show on lock screens, so they carry only the callsign and one short line: the first line of a question or of a plan, or the tool's name for a permission prompt (never the command or tool input), plus `(outside sandbox)` when the call asks to skip the sandbox and the path a `Read`, `Grep` or `Glob` would read.
+
+**Paired before each device had its own token?** Those devices shared one token and stay paired: the first start of the new engine replaces the `token` file with its hash, listed as `shared` in `tracon devices list`. To give each its own token, restart the engine and run `tracon pair` once per device, then:
+
+1. In a browser, or an app installed from Chrome or Edge, open the device's new link. It replaces the old token.
+2. For an iPhone or iPad Home Screen app, keep the new link for step 4. The app shows its pair form only once its old token is refused.
+3. `tracon devices revoke shared`. This also stops pushes to every device that hasn't sent its new token yet, and to the deck on the Mac until you next open it.
+4. Open TRACON from the Home Screen and paste the link into the pair form. Its pushes start again after that. If you lost the link, run `tracon pair` again.
+
+Going back to an older engine after that first start unpairs every device.
 
 Who can do what (the trust model):
 
 | Who | Can read your sessions and held prompts? | Can answer a prompt? |
 |---|---|---|
-| A paired device (phone, tablet, laptop on your tailnet) | Yes, with the device token | Yes: that is the point. `tracon pair --rotate` revokes every device |
+| A paired device (phone, tablet, laptop on your tailnet) | Yes, with its own device token | Yes: that is the point. `tracon devices revoke <id>` cuts off one device, `tracon pair --rotate` every device |
 | A website you visit | No: Host and Origin checks, no CORS, and the deck can't be framed | No |
 | Another user account on the Mac | Yes: `127.0.0.1` is shared by every account on the Mac, though the secret file and `settings.json` are mode 0600 | Yes, through the deck. TRACON assumes a Mac with one user |
 | A program running as your own user (another agent's shell, an install script) | Yes | Yes: it can read the secret like you can. TRACON trusts your user account, as Claude Code's own `settings.json` does |
@@ -334,6 +343,7 @@ Your hub lives in a plain-markdown git repository (default `~/tracon-hub`, recor
 - `LOG.md` — done items grouped under `## YYYY-MM-DD` headings, newest day first.
 - `projects.json` — registered project directories, sync cadences, and `lastSync` / `lastHead` checkpoints.
 - `inbox.jsonl` — lightweight session-exit metadata captured for registered projects.
+- `messages.jsonl` — agent-to-agent messages, append-only, written on the first `hub_post`.
 
 Each open item is one markdown line under a `## <Lane>` heading:
 
@@ -363,7 +373,7 @@ In the Flight Deck and Partner App, switch to the **HUB** tab in the header bar 
 - `tracon hub register [DIR] [--cadence manual|exit|daily|weekly] [--name N]` — register a project folder (default current directory) and set its sync cadence.
 - `tracon hub list [--json]` — print open items grouped by lane (or JSON with `--json`).
 - `tracon hub sync --due [--dry-run]` — run headless `/tracon:sync` for registered projects whose cadence is due.
-- `tracon mcp` — serve hub tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`) over stdio JSON-RPC for the plugin.
+- `tracon mcp` — serve hub tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`, `hub_post`, `hub_wait`) over stdio JSON-RPC for the plugin.
 - `tracon service install|status|uninstall [--dry-run]` — install, inspect, or remove `com.blackbird.tracon` and `com.blackbird.tracon.sync` on macOS.
 - `tracon doctor` — run read-only diagnostics across LaunchAgents, engine listeners, checkout, hooks, plugin install, secrets, pairing, push, hub folder, Tailscale, usage mirrors, and tiers.
 
@@ -376,12 +386,13 @@ Each registered project uses one of four sync cadences: `manual` (default), `exi
   ```text
   claude -p "/tracon:sync <project>" --no-session-persistence --tools Bash --permission-mode dontAsk --allowedTools ... --disallowedTools ...
   ```
-  Headless sync is restricted via `--tools Bash --permission-mode dontAsk --allowedTools` and `--disallowedTools` to TRACON's MCP tools (`mcp__plugin_tracon_tracon__*`) and read-only `git` commands (`status`, `log`, `show`, `diff`, `tag`, `branch`, `rev-parse`, while blocking `commit`, `push`, `-c`, `--output`, `--ext-diff`, `--no-index`, `--git-dir`, and `--work-tree`), with `TRACON_HUB_SYNCING=1` set so the sync's own `SessionEnd` does not re-dirty `inbox.jsonl`. Because it launches `claude -p`, each automatic sync **spends your tokens**; keep `manual` when you only want `/tracon:sync` on demand.
+  Headless sync is restricted via `--tools Bash --permission-mode dontAsk --allowedTools` and `--disallowedTools` to TRACON's MCP tools (`mcp__plugin_tracon_tracon__*`, without `hub_post` and `hub_wait`) and read-only `git` commands (`status`, `log`, `show`, `diff`, `tag`, `branch`, `rev-parse`, while blocking `commit`, `push`, `-c`, `--output`, `--ext-diff`, `--no-index`, `--git-dir`, and `--work-tree`), with `TRACON_HUB_SYNCING=1` set so the sync's own `SessionEnd` does not re-dirty `inbox.jsonl`. Because it launches `claude -p`, each automatic sync **spends your tokens**; keep `manual` when you only want `/tracon:sync` on demand.
 
 ### Privacy
 
 - **What `tracon hub capture` (`SessionEnd`) records:** `{time, project, session, cwd, branch, head}` appended to `inbox.jsonl`, **only** when `cwd` is inside a project registered in `projects.json`.
 - **What capture never records:** prompt text, assistant replies, thinking traces, tool inputs or outputs, file contents, or any activity in unregistered repositories.
+- **What `hub_post` stores:** `{id, time, from, text}`, exactly as the agent wrote it, in plain text in the hub's `messages.jsonl` (`0600`). Add that file to the hub's `.gitignore` if you push the hub anywhere.
 
 ---
 
@@ -393,7 +404,7 @@ Each registered project uses one of four sync cadences: `manual` (default), `exi
   - [x] Antigravity brain transcript reader (`~/.gemini/antigravity-cli/brain/`).
   - [x] Unified WebSocket telemetry server (`ws://127.0.0.1:4040/ws`).
 - [x] **Phase 2: The Tactical Radar Deck (Web UI)**
-  - [x] Live session cards with account badges and burn meters (quota gauge shows `n/a`: no quota source yet).
+  - [x] Live session cards with account badges and burn meters (the quota gauge needs a `TRACON_QUOTA` usage mirror, else it shows `n/a`).
   - [x] Interactive execution DAG using `@xyflow/react` (turns, tools, subagents; latency and token badges).
   - [x] Instant Holding Pattern alerts (WebAudio chime + browser notification, which macOS shows in Notification Center).
 - [ ] **Phase 3: The Ops Lounge (Pixel Office)**

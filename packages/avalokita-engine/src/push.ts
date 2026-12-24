@@ -43,9 +43,10 @@ export class Pusher {
     return this.state.vapid().publicKey;
   }
 
-  subscribe(sub: PushSubscription): void {
+  /** `device`: the id of the paired device that sent it; none for the deck on the Mac. */
+  subscribe(sub: PushSubscription, device?: string): void {
     const subs = this.state.subscriptions().filter((s) => s.endpoint !== sub.endpoint);
-    this.state.saveSubscriptions([...subs, sub]);
+    this.state.saveSubscriptions([...subs, { ...sub, ...(device ? { device } : {}) }]);
   }
 
   async send(d: Decision): Promise<void> {

@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import { Airspace, parseTiers } from "../src/airspace.ts";
 import { COLLISION_WINDOW_MS, findCollisions } from "../src/collision.ts";
 import { enrichAccounts, parseQuotaFiles, readQuota, readUsage, roomPerDay } from "../src/quota.ts";
-import { Flight, HOLD_AFTER_MS, MAX_TOOLS_PER_TURN, MAX_TURNS, promptSummary, toolAction, useKey } from "../src/normalizer.ts";
+import { Flight, HOLD_AFTER_MS, MAX_TOOLS_PER_TURN, MAX_TURNS, promptSummary, toolAction, useKey, type FlightMeta } from "../src/normalizer.ts";
 import { costUsd } from "../src/prices.ts";
 import { parseAgyLine } from "../src/parsers/agy.ts";
 import { parseClaudeLine } from "../src/parsers/claude.ts";
@@ -26,7 +26,7 @@ const T0 = Date.parse("2026-01-01T00:00:00Z");
 const tmp = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "tracon-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
-const fold = (evs: (ParsedEvent | null)[], meta = { callsign: "CL-T", runtime: "claude-code" as const, tier: "pro_20" as const }) => {
+const fold = (evs: (ParsedEvent | null)[], meta: FlightMeta = { callsign: "CL-T", runtime: "claude-code", tier: "pro_20" }) => {
   const f = new Flight(meta);
   for (const e of evs) if (e) f.apply(e);
   return f;
@@ -115,7 +115,10 @@ test("normalizer: state machine through a turn", () => {
   const p = bash.packet(T0 + 6_000);
   assert.equal(p.flightState, "tool_executing");
   assert.deepEqual(p.activeTool, { name: "Bash", action: "bash", targetFile: undefined, details: "npm test TOKEN=***" });
-  assert.equal(bash.state(T0 + 5_000 + HOLD_AFTER_MS + 1), "holding");
+  assert.equal(bash.state(T0 + 5_000 + 30 * HOLD_AFTER_MS), "tool_executing", "a long quiet build is not waiting for you");
+  const agy = fold([{ kind: "tool_use", ts: T0, tools: [{ id: "c", name: "run_command", input: {} }] }], { callsign: "AGY-T", runtime: "antigravity", tier: "gemini" });
+  assert.equal(agy.state(T0 + HOLD_AFTER_MS), "tool_executing");
+  assert.equal(agy.state(T0 + HOLD_AFTER_MS + 1), "holding", "agy has no hook, so it keeps the timer");
   assert.equal(fold(all.slice(0, 10)).state(T0), "cruising");
   const ask = fold([{ kind: "tool_use", ts: T0, tools: [{ id: "q", name: "AskUserQuestion", input: {} }] }]);
   assert.equal(ask.state(T0), "holding");
@@ -305,6 +308,26 @@ test("airspace: discovers, tails and normalizes both runtimes end to end", () =>
   assert.notEqual(landed.id, cl!.id);
 });
 
+test("airspace: a turn that ended after a prompt ends it, unless a subagent is still running", () => {
+  const home = mkdtempSync(join(tmp, "ended-"));
+  const proj = join(home, ".claude", "projects", "-repo");
+  const s = "cccc0000-1111-2222-3333-444455556666";
+  const tp = join(proj, `${s}.jsonl`), sub = join(proj, s, "subagents", "agent-s1.jsonl");
+  const line = (ts: number, side: boolean, content: object, stop?: string) =>
+    JSON.stringify({ type: "assistant", isSidechain: side, timestamp: new Date(ts).toISOString(), message: { id: `m${ts}`, content: [content], stop_reason: stop } }) + "\n";
+  const read = { type: "tool_use", id: "r", name: "Read", input: {} }, done = { type: "text", text: "Done." };
+  mkdirSync(join(proj, s, "subagents"), { recursive: true });
+  writeFileSync(tp, line(T0, false, read) + line(T0 + 2_000, false, done, "end_turn"));
+  writeFileSync(sub, line(T0 + 500, true, read));
+  const air = new Airspace({ home, windowMs: 60_000, env: {} });
+  const ended = (since: number) => (air.tick(T0 + 3_000), air.turnEnded(tp, since));
+  assert.equal(ended(T0 + 1_000), false, "the prompt may be the running subagent's");
+  appendFileSync(sub, line(T0 + 2_500, true, done, "end_turn"));
+  assert.equal(ended(T0 + 1_000), true);
+  assert.equal(ended(T0 + 2_000), false, "that turn ended before the prompt");
+  assert.equal(air.turnEnded("/none.jsonl", T0), false);
+});
+
 test("airspace TCAS: sessions writing the same file collide; a session and its own subagent do not", () => {
   const home = mkdtempSync(join(tmp, "tcas-"));
   const proj = join(home, ".claude", "projects", "-repo");
@@ -458,7 +481,10 @@ test("server: hooks hold decisions while away, a paired device answers, the remo
     tool_name: "AskUserQuestion",
     tool_input: { questions: [{ question: "Pick", header: "P", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }] },
   };
+  const flightState = async () => (await snapshot()).flights.find((f: any) => f.flightCallsign === "CL-BIZ-0000").flightState;
   try {
+    // the fixture's Bash call has been silent for far more than 60 s and no hook reported a prompt: a long build
+    assert.equal(await flightState(), "tool_executing");
     // present: the hook returns at once with no decision, so the terminal asks as usual
     const r0 = await post(eng.sock, "/hook/pre-tool-use", ask);
     assert.equal(r0.status, 200);
@@ -527,10 +553,12 @@ test("server: hooks hold decisions while away, a paired device answers, the remo
     // the call answered at the terminal, the hold is let go
     const perm = post(eng.sock, "/hook/permission-request", { ...ask, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { description: "Run tests", command: "npm test TOKEN=abc123" } });
     await held(1);
+    assert.equal(await flightState(), "holding", "the hook says so, no timer involved");
     await new Promise((r) => setTimeout(r, 2200)); // one sweep sees the call still waiting
     appendFileSync(tp, lines("claude/session.jsonl")[9] + "\n");
     assert.equal(await (await perm).text(), "");
     await held(0);
+    assert.notEqual(await flightState(), "holding");
   } finally {
     eng.close();
   }
@@ -580,6 +608,115 @@ test("state: rotating the token signs every device out of push", () => {
   st.saveSubscriptions([{ endpoint: "https://push.example/lost-phone", keys: { p256dh: "k", auth: "a" } }]);
   st.rotateToken();
   assert.deepEqual(st.subscriptions(), []);
+});
+
+const pushSub = (name: string) => ({ endpoint: `https://push.example/${name}`, keys: { p256dh: "k", auth: "a" } });
+
+test("state: each device has its own token, only hashes are stored, and revoking one leaves the others", () => {
+  const dir = mkdtempSync(join(tmp, "state-"));
+  const st = new State(dir);
+  assert.equal(st.deviceFor("a".repeat(64)), undefined, "nothing on disk: nothing passes");
+  const phone = st.addDevice("phone"), tablet = st.addDevice("tablet");
+  assert.match(phone, /^[0-9a-f]{64}$/);
+  assert.notEqual(phone, tablet);
+  const file = readFileSync(join(dir, "devices.json"), "utf8");
+  assert.ok(!file.includes(phone) && !file.includes(tablet), "no token on disk");
+  assert.equal(statSync(join(dir, "devices.json")).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(dir), ["devices.json"], "replaced through a temp file, none left behind");
+
+  const lost = st.deviceFor(phone)!;
+  assert.equal(lost.name, "phone");
+  for (const wrong of [undefined, "", phone.slice(1), phone.toUpperCase(), lost.hash, lost.id]) assert.equal(st.deviceFor(wrong), undefined);
+
+  st.saveSubscriptions([{ ...pushSub("phone"), device: lost.id }, { ...pushSub("tablet"), device: st.deviceFor(tablet)!.id }, pushSub("mac")]);
+  assert.equal(st.revokeDevice("nope"), undefined);
+  assert.equal(new State(dir).revokeDevice(lost.id)?.name, "phone", "the CLI does this in another process");
+  assert.equal(st.deviceFor(phone), undefined);
+  assert.equal(st.deviceFor(tablet)?.name, "tablet");
+  assert.deepEqual(st.subscriptions().map((s) => s.endpoint), ["https://push.example/tablet", "https://push.example/mac"]);
+  // a sign-up that was in flight while its device was revoked still gets no pushes
+  st.saveSubscriptions([...st.subscriptions(), { ...pushSub("late"), device: lost.id }]);
+  assert.ok(!st.subscriptions().some((s) => s.endpoint.endsWith("/late")));
+
+  writeFileSync(join(dir, "devices.json"), "{broken");
+  assert.equal(st.deviceFor(tablet), undefined, "an unreadable list lets nobody in");
+});
+
+test("state: phones that share the old token stay paired as one entry that can be revoked", () => {
+  const old = "ab".repeat(32);
+  const legacy = () => {
+    const dir = mkdtempSync(join(tmp, "state-"));
+    writeFileSync(join(dir, "token"), old + "\n");
+    writeFileSync(join(dir, "subscriptions.json"), JSON.stringify([pushSub("old-phone")]));
+    return { dir, st: new State(dir) };
+  };
+  const { dir, st } = legacy();
+  const next = st.addDevice("new phone");
+  assert.equal(st.token(), old, "pairing leaves the file for an older engine that may still be running");
+  assert.equal(st.deviceFor(old)?.id, "shared");
+  st.migrateToken();
+  st.migrateToken();
+  assert.ok(!readdirSync(dir).includes("token"));
+  assert.ok(!readFileSync(join(dir, "devices.json"), "utf8").includes(old));
+  assert.deepEqual(st.devices().map((d) => d.name), ["devices paired with the old shared link", "new phone"]);
+  assert.equal(st.deviceFor(old)?.id, "shared");
+  assert.deepEqual(st.subscriptions(), [{ ...pushSub("old-phone"), device: "shared" }]);
+
+  st.revokeDevice("shared");
+  assert.equal(st.deviceFor(old), undefined);
+  assert.equal(st.deviceFor(next)?.name, "new phone");
+  assert.deepEqual(st.subscriptions(), []);
+
+  const before = legacy(); // revoked before any new engine started
+  before.st.revokeDevice("shared");
+  assert.deepEqual([before.st.token(), before.st.devices(), before.st.subscriptions()], [undefined, [], []]);
+});
+
+test("server: revoking a device refuses it on HTTP, cuts its live socket and leaves the others paired", async () => {
+  const stateDir = mkdtempSync(join(tmp, "state-"));
+  const old = "cd".repeat(32);
+  writeFileSync(join(stateDir, "token"), old + "\n");
+  const eng = await startEngine({ port: 0, remotePort: 0, home: fakeHome(), windowMs: Number.MAX_SAFE_INTEGER, uiDist: join(tmp, "no-ui"), stateDir, idle: async () => 0, env: {} });
+  const cli = new State(stateDir); // `tracon pair` and `tracon devices` run in their own process
+  const get = async (token: string) => (await fetch(`${eng.remoteUrl}/api/flights`, { headers: { authorization: `Bearer ${token}` } })).status;
+  const clients: WebSocket[] = [];
+  const open = (token: string) =>
+    new Promise<{ got: string[]; closed: () => boolean }>((ok, fail) => {
+      const got: string[] = [];
+      let closed = false;
+      const ws = new WebSocket(`${eng.remoteUrl.replace("http", "ws")}/ws`, ["tracon", token]);
+      clients.push(ws);
+      ws.on("message", (m) => (got.push(String(m)), ok({ got, closed: () => closed }))).on("close", () => (closed = true)).on("error", fail);
+    });
+  try {
+    assert.equal(cli.token(), undefined, "the engine's start migrated the shared token");
+    const phone = cli.addDevice("phone"), tablet = cli.addDevice("tablet");
+    for (const t of [old, phone, tablet]) assert.equal(await get(t), 200);
+    const subscribe = await fetch(`${eng.remoteUrl}/api/push/subscribe`, { method: "POST", headers: { authorization: `Bearer ${phone}` }, body: JSON.stringify(pushSub("phone")) });
+    assert.equal(subscribe.status, 200);
+    assert.deepEqual(cli.subscriptions().map((s) => s.device), [cli.deviceFor(phone)!.id]);
+    const live = { old: await open(old), phone: await open(phone), tablet: await open(tablet) };
+
+    cli.revokeDevice(cli.deviceFor(phone)!.id);
+    const seen = live.phone.got.length;
+    assert.equal(await get(phone), 401);
+    await assert.rejects(open(phone), /401/);
+    // a snapshot goes out right after the revoke: the revoked socket is cut before it, the others get it
+    const n = live.tablet.got.length;
+    await fetch(`${eng.url}/api/away`, { method: "POST", headers: { "x-tracon-secret": cli.secret() }, body: JSON.stringify({ mode: "on" }) });
+    await waitFor(async () => (live.phone.closed() && live.tablet.got.length > n) || undefined, "the revoked socket to close");
+    assert.equal(live.phone.got.length, seen, "nothing is sent to a revoked device");
+    assert.deepEqual(cli.subscriptions(), []);
+    assert.deepEqual([live.old.closed(), live.tablet.closed(), await get(old), await get(tablet)], [false, false, 200, 200]);
+
+    cli.revokeDevice("shared"); // nothing else changes: the poll alone cuts it
+    assert.equal(await get(old), 401);
+    await waitFor(async () => live.old.closed() || undefined, "the shared token's socket to close");
+    assert.deepEqual([live.tablet.closed(), await get(tablet)], [false, 200]);
+  } finally {
+    for (const ws of clients) ws.terminate(); // an open socket would keep the test process alive
+    eng.close();
+  }
 });
 
 test("server: state-changing local requests need the local secret; only the local port's page carries it", async () => {
@@ -1187,10 +1324,16 @@ test("server rules: deny-only rules reply/log immediately, terminal skips phone,
       hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "Never run rm -rf" } },
     });
 
-    // 2. terminal rule replies empty 200 immediately (never held), logs to rule-answers.jsonl
+    // 2. terminal rule replies empty 200 immediately (never held), logs to rule-answers.jsonl; the flight holds until the terminal answers
+    const state = async () => (await snap()).flights.find((f: any) => f.flightCallsign === "CL-BIZ-0000").flightState;
+    const line = (type: string, content: object) => appendFileSync(tp, JSON.stringify({ type, timestamp: new Date().toISOString(), message: { id: "m-w", role: type, content: [content] } }) + "\n");
+    line("assistant", { type: "tool_use", id: "w1", name: "Write", input: { file_path: "/etc/hosts" } });
     const rTerm = await hookReq({ hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Write", tool_input: { file_path: "/etc/hosts" } });
     assert.equal(rTerm.status, 200);
     assert.equal(await rTerm.text(), "");
+    assert.equal(await state(), "holding");
+    line("user", { type: "tool_result", tool_use_id: "w1", content: "ok" });
+    await waitFor(async () => ((await state()) !== "holding" ? true : undefined), "the terminal's answer to end the holding state");
 
     const s1 = await snap();
     assert.equal(s1.decisions.length, 0);
@@ -1200,6 +1343,17 @@ test("server rules: deny-only rules reply/log immediately, terminal skips phone,
     assert.equal(s1.ruleAnswers[1].action, "terminal");
     assert.equal(statSync(join(stateDir, "rule-answers.jsonl")).mode & 0o777, 0o600);
     assert.equal(st.ruleAnswers().length, 2);
+
+    // the fixture's subagent is still in a Grep call; end it, since a running one could own the next prompt
+    const sub = { type: "assistant", isSidechain: true, timestamp: new Date().toISOString(), message: { id: "m-s", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } };
+    appendFileSync(join(tp.slice(0, -".jsonl".length), "subagents", "agent-x1.jsonl"), JSON.stringify(sub) + "\n");
+    // answered before any sweep saw the call: its lines come late and together, and the end of the turn ends the holding state
+    const late = { hook_event_name: "PermissionRequest", session_id: sid, transcript_path: tp, cwd: "/w", tool_name: "Write", tool_input: { file_path: "/etc/late" } };
+    assert.equal(await (await hookReq(late)).text(), "");
+    assert.equal(await state(), "holding");
+    const at = (type: string, content: object, extra = {}) => JSON.stringify({ type, timestamp: new Date().toISOString(), message: { id: "m-l", role: type, content: [content], ...extra } }) + "\n";
+    appendFileSync(tp, at("assistant", { type: "tool_use", id: "w2", name: "Write", input: late.tool_input }) + at("user", { type: "tool_result", tool_use_id: "w2", content: "ok" }) + at("assistant", { type: "text", text: "Done." }, { stop_reason: "end_turn" }));
+    await waitFor(async () => ((await state()) !== "holding" ? true : undefined), "the end of the turn to end the holding state");
 
     // 3. question/plan prompts ignore rules.json even when input text matches a rule pattern
     const qPending = preReq({

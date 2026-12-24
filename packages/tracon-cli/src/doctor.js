@@ -6,6 +6,7 @@ import { parseTiers, TIERS } from "../../avalokita-engine/src/airspace.ts";
 import { FILES, parseList } from "../../avalokita-engine/src/hub.ts";
 import { parseQuotaFiles, readUsage } from "../../avalokita-engine/src/quota.ts";
 import { claudeProfiles } from "../../avalokita-engine/src/scanners/claude.ts";
+import { State } from "../../avalokita-engine/src/state.ts";
 import { LABEL, plistPath, serviceState, SYNC_LABEL, syncPlistPath } from "./service.js";
 
 const USAGE_STALE_MS = 60 * 60_000;
@@ -273,7 +274,7 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   // state dir: secret, pairing, push
   const dir = cfg.TRACON_STATE ?? join(home, ".config", "tracon");
   say(existsSync(join(dir, "secret")) ? "ok" : "FAIL", "secret", existsSync(join(dir, "secret")) ? `present in ${dir}` : `missing in ${dir}: start the engine once`);
-  const paired = existsSync(join(dir, "token"));
+  const paired = new State(dir).devices().length;
   let subs = 0;
   try {
     const s = JSON.parse(readFileSync(join(dir, "subscriptions.json"), "utf8"));
@@ -281,7 +282,7 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   } catch {
     /* none yet */
   }
-  say(paired ? "ok" : "FAIL", "pairing", paired ? "device token set" : "no device token: run tracon pair");
+  say(paired ? "ok" : "FAIL", "pairing", paired ? `${paired} device(s): tracon devices list` : "no paired device: run tracon pair");
   say(subs ? "ok" : "FAIL", "push", subs ? `${subs} device(s) subscribed` : "no device subscribed: open the paired app and allow notifications");
   const hubFile = join(dir, "hub.json");
   let hubJson;

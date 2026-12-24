@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import type { AccountTier, FlightPacket, FlightState, ParsedEvent, ToolAction, ToolCall, TraceNode } from "./types.ts";
 
+/** Antigravity only: a tool call this long without a result or a new line counts as holding. */
 export const HOLD_AFTER_MS = 60_000;
 const BURN_WINDOW_MS = 5 * 60_000;
 // The DAG keeps only the latest turns and tools so memory stays flat on long sessions.
@@ -223,9 +224,10 @@ export class Flight {
     if (this.last === "holding") return "holding";
     if (this.pending.size) {
       if ([...this.pending.values()].some((t) => HOLD_TOOLS.has(t.name))) return "holding";
-      // shortcut: transcripts have no "awaiting approval" entry, so a tool call with no result and no new lines for 60s
-      // counts as holding; a long build looks the same. Upgrade when the runtime exposes a permission-prompt signal.
-      return now - this.lastTs > HOLD_AFTER_MS ? "holding" : "tool_executing";
+      // Claude's permission prompts come from its hook (Airspace.tick's `held`), so a long quiet build stays tool_executing.
+      // shortcut: agy has no hook and no known approval entry, so 60 s of silence counts as holding and a long build looks
+      // the same; upgrade when agy exposes a permission-prompt signal.
+      return this.meta.runtime === "antigravity" && now - this.lastTs > HOLD_AFTER_MS ? "holding" : "tool_executing";
     }
     if (this.last === "prompt") return "preflight";
     // Claude reports "busy" while background subagents run after the main turn ended
