@@ -41,11 +41,12 @@ function parseMessage(line) {
   }
 }
 
-/** Whole messages after `cursor`, at most MAX_READ bytes; without a usable cursor, the newest MAX_READ bytes. */
+/** Whole messages after `cursor`, at most MAX_READ bytes; without a usable cursor, the newest MAX_READ bytes, with `olderSkipped` when that left some out. */
 export function readMessages(dir, cursor) {
   const end = size(dir);
   // a cursor past the end means the file was replaced
-  const start = cursor === undefined || cursor > end ? Math.max(0, end - MAX_READ) : cursor;
+  const fresh = cursor === undefined || cursor > end;
+  const start = fresh ? Math.max(0, end - MAX_READ) : cursor;
   if (start === end) return { messages: [], cursor: end, more: false };
   const buf = Buffer.alloc(Math.min(MAX_READ, end - start));
   const fd = openSync(file(dir), "r");
@@ -58,7 +59,7 @@ export function readMessages(dir, cursor) {
   // an unfinished last line stays unread, unless it fills the whole read and can't be a message
   const used = got.lastIndexOf(10) + 1 || (got.length === MAX_READ ? got.length : 0);
   const next = start + used;
-  return { messages: got.subarray(0, used).toString("utf8").split("\n").flatMap(parseMessage), cursor: next, more: used > 0 && next < end };
+  return { messages: got.subarray(0, used).toString("utf8").split("\n").flatMap(parseMessage), cursor: next, more: used > 0 && next < end, ...(fresh && start > 0 ? { olderSkipped: true } : {}) };
 }
 
 /** Resolves with the messages others posted after `after`, or with none once `timeout` seconds pass. */
@@ -67,15 +68,16 @@ export async function waitMessages(dir, { name, after, timeout = 30 }) {
   if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) throw new Error("after must be the cursor from the last hub_wait");
   if (typeof timeout !== "number" || !(timeout >= 0 && timeout <= MAX_WAIT)) throw new Error(`timeout must be 0 to ${MAX_WAIT} seconds`);
   const until = Date.now() + timeout * 1000;
-  let cursor = after;
+  let cursor = after, skipped = {};
   for (;;) {
     const got = readMessages(dir, cursor);
     cursor = got.cursor;
+    if (got.olderSkipped) skipped = { olderSkipped: true }; // kept for the reply, even if this read held only the caller's own posts
     const messages = got.messages.filter((m) => m.from !== name);
-    if (messages.length) return { note: NOTE, messages, cursor, more: got.more };
+    if (messages.length) return { note: NOTE, messages, cursor, more: got.more, ...skipped };
     if (got.more) continue;
     const left = until - Date.now();
-    if (left <= 0) return { messages, cursor, more: false };
+    if (left <= 0) return { messages, cursor, more: false, ...skipped };
     // shortcut: polls the file size, fs.watch if many agents ever wait at once. Unref'd: a closed client ends the server
     await delay(Math.min(POLL_MS, left), undefined, { ref: false });
   }

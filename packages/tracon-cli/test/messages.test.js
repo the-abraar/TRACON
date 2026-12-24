@@ -74,6 +74,11 @@ test("limits: bad input, message size, file size, bytes per read, replaced file"
   assert.deepEqual(got, sent, "paging loses and repeats nothing");
   assert.equal(texts(readMessages(hub)).at(-1), sent.at(-1), "a first read gives the newest messages");
   assert.ok(texts(readMessages(hub)).length < sent.length);
+  assert.equal((await waitMessages(hub, { name: "b", ...now })).olderSkipped, true);
+  assert.equal((await waitMessages(hub, { name: "a", ...now })).olderSkipped, true, "said even when only the caller's own posts were read");
+  const start = await waitMessages(hub, { name: "b", after: 0, ...now });
+  assert.equal(texts(start)[0], sent[0], "after: 0 reads from the start");
+  assert.equal(start.olderSkipped, undefined);
 
   writeFileSync(f, "z".repeat(MAX_READ + 10)); // not ours, no newline: skipped, not waited on forever
   assert.equal(readMessages(hub, 0).cursor, MAX_READ);
