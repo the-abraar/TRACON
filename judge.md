@@ -1,6 +1,6 @@
 # TRACON ATC: build verdict
 
-> **Current score: 50% of PLAN.md** (12 of the roadmap's 23 planned days). Phase 1 (engine) and all of Phase 2 (fleet bar, execution DAG, holding alerts) are built and verified against live sessions on this machine. The Ops Lounge (Phase 3), TCAS and burn forecasting (Phase 4) and the file heatmap are not built.
+> **Score on 2026-10-16: 50% of PLAN.md** (12 of the roadmap's 23 planned days). TCAS, a quota source, the Partner App and the Hub came later; see the updates below. As judged that day: Phase 1 (engine) and all of Phase 2 (fleet bar, execution DAG, holding alerts) are built and verified against live sessions on this machine. The Ops Lounge (Phase 3), TCAS and burn forecasting (Phase 4) and the file heatmap are not built.
 
 Built and judged 2026-10-16. I read PLAN.md, findings.md, README.md and combo_of_these.md, inspected the real transcript formats (key names and entry types only, never message content or secrets), built the MVP, ran it against the live sessions, and ran `scripts/check.sh`.
 

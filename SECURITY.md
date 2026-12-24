@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report it privately: on GitHub, open the **Security** tab of this repo and click **Report a vulnerability**. Don't open a public issue or pull request for it.
+Please report it privately: on GitHub, open the **Security** tab of this repo and click **Report a vulnerability**. If that button isn't there, open an issue that says only that you want to report something privately, with no details. Never put the details in a public issue or pull request.
 
 Say what you found, which version or commit, and the steps to reproduce. I aim to reply within a week. TRACON is maintained by one person, so a fix can take longer; you'll hear when one is planned and when it ships.
 
@@ -12,7 +12,7 @@ Supported: the latest release and `main`. Older betas get no fixes; upgrade inst
 
 TRACON runs as your own macOS user and trusts that user.
 
-- The engine reads `~/.claude*` and `~/.gemini` and never writes there. It writes only under `~/.config/tracon` (`TRACON_STATE`). Only `tracon hooks install|uninstall`, when you run it, edits each profile's `settings.json`, with a backup.
+- The engine reads `~/.claude*` and `~/.gemini` and never writes there. It writes only under `~/.config/tracon` (`TRACON_STATE`). Outside the engine, two things change a profile, and only when you ask: `tracon setup` and `tracon hooks install|uninstall` edit each profile's `settings.json`, with a backup (`setup` also installs the plugin through the `claude` CLI); the deck's account menu, on this Mac only, creates or deletes a `~/.claude-NAME` or `~/.agy-NAME` folder and edits its alias in `~/.zshrc`, which is backed up first.
 - The engine listens on `127.0.0.1` only. State-changing requests need the local secret in `~/.config/tracon/secret` (mode 0600); the remote port needs a paired device token. See "Security" under Partner App in the README.
 - Out of scope: a program that already runs as your user. It can read the same transcripts, the local secret and the device token, so TRACON can't defend against it. Anyone holding a pairing link counts as you too; `tracon pair --rotate` revokes every device.
 
