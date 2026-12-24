@@ -253,6 +253,9 @@ export const SYNC_DISALLOWED_TOOLS = [
   "Bash(git *--work-tree*)",
   "Bash(git *commit*)",
   "Bash(git *push*)",
+  // an unattended sync neither waits on nor takes in other agents' messages
+  "mcp__plugin_tracon_tracon__hub_post",
+  "mcp__plugin_tracon_tracon__hub_wait",
 ];
 
 /** Exact `claude` CLI arguments for a headless, non-persisted `/tracon:sync` run. */

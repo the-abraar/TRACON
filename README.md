@@ -343,6 +343,7 @@ Your hub lives in a plain-markdown git repository (default `~/tracon-hub`, recor
 - `LOG.md` — done items grouped under `## YYYY-MM-DD` headings, newest day first.
 - `projects.json` — registered project directories, sync cadences, and `lastSync` / `lastHead` checkpoints.
 - `inbox.jsonl` — lightweight session-exit metadata captured for registered projects.
+- `messages.jsonl` — agent-to-agent messages, append-only, written on the first `hub_post`.
 
 Each open item is one markdown line under a `## <Lane>` heading:
 
@@ -372,7 +373,7 @@ In the Flight Deck and Partner App, switch to the **HUB** tab in the header bar 
 - `tracon hub register [DIR] [--cadence manual|exit|daily|weekly] [--name N]` — register a project folder (default current directory) and set its sync cadence.
 - `tracon hub list [--json]` — print open items grouped by lane (or JSON with `--json`).
 - `tracon hub sync --due [--dry-run]` — run headless `/tracon:sync` for registered projects whose cadence is due.
-- `tracon mcp` — serve hub tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`) over stdio JSON-RPC for the plugin.
+- `tracon mcp` — serve hub tools (`hub_list`, `hub_add`, `hub_update`, `hub_register`, `hub_inbox`, `hub_mark_synced`, `hub_post`, `hub_wait`) over stdio JSON-RPC for the plugin.
 - `tracon service install|status|uninstall [--dry-run]` — install, inspect, or remove `com.blackbird.tracon` and `com.blackbird.tracon.sync` on macOS.
 - `tracon doctor` — run read-only diagnostics across LaunchAgents, engine listeners, checkout, hooks, plugin install, secrets, pairing, push, hub folder, Tailscale, usage mirrors, and tiers.
 
@@ -385,12 +386,13 @@ Each registered project uses one of four sync cadences: `manual` (default), `exi
   ```text
   claude -p "/tracon:sync <project>" --no-session-persistence --tools Bash --permission-mode dontAsk --allowedTools ... --disallowedTools ...
   ```
-  Headless sync is restricted via `--tools Bash --permission-mode dontAsk --allowedTools` and `--disallowedTools` to TRACON's MCP tools (`mcp__plugin_tracon_tracon__*`) and read-only `git` commands (`status`, `log`, `show`, `diff`, `tag`, `branch`, `rev-parse`, while blocking `commit`, `push`, `-c`, `--output`, `--ext-diff`, `--no-index`, `--git-dir`, and `--work-tree`), with `TRACON_HUB_SYNCING=1` set so the sync's own `SessionEnd` does not re-dirty `inbox.jsonl`. Because it launches `claude -p`, each automatic sync **spends your tokens**; keep `manual` when you only want `/tracon:sync` on demand.
+  Headless sync is restricted via `--tools Bash --permission-mode dontAsk --allowedTools` and `--disallowedTools` to TRACON's MCP tools (`mcp__plugin_tracon_tracon__*`, without `hub_post` and `hub_wait`) and read-only `git` commands (`status`, `log`, `show`, `diff`, `tag`, `branch`, `rev-parse`, while blocking `commit`, `push`, `-c`, `--output`, `--ext-diff`, `--no-index`, `--git-dir`, and `--work-tree`), with `TRACON_HUB_SYNCING=1` set so the sync's own `SessionEnd` does not re-dirty `inbox.jsonl`. Because it launches `claude -p`, each automatic sync **spends your tokens**; keep `manual` when you only want `/tracon:sync` on demand.
 
 ### Privacy
 
 - **What `tracon hub capture` (`SessionEnd`) records:** `{time, project, session, cwd, branch, head}` appended to `inbox.jsonl`, **only** when `cwd` is inside a project registered in `projects.json`.
 - **What capture never records:** prompt text, assistant replies, thinking traces, tool inputs or outputs, file contents, or any activity in unregistered repositories.
+- **What `hub_post` stores:** `{id, time, from, text}`, exactly as the agent wrote it, in plain text in the hub's `messages.jsonl` (`0600`). Add that file to the hub's `.gitignore` if you push the hub anywhere.
 
 ---
 
