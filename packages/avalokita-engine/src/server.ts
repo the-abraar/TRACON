@@ -132,7 +132,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     const now = Date.now();
     const ruleAnswers = state.ruleAnswers().slice(-20);
     const s: Snapshot = {
-      flights: air.tick(now, new Set(decisions.map((d) => d.callsign))),
+      flights: air.tick(now, broker.holding()),
       accounts: air.accounts(now),
       decisions,
       away: { mode, away },
@@ -196,7 +196,7 @@ export async function startEngine(opts: EngineOptions = {}) {
   syncHubWatcher();
   snapshot = snap();
 
-  const sweep = () => broker.sweep(Date.now(), (tp, tool, input) => air.waiting(tp, tool, input));
+  const sweep = () => broker.sweep(Date.now(), (tp, tool, input) => air.waiting(tp, tool, input), (tp, since) => air.turnEnded(tp, since));
   const pushHeld = () => {
     if (away) for (const d of broker.unpushed()) void pusher.send(d);
   };
@@ -245,7 +245,8 @@ export async function startEngine(opts: EngineOptions = {}) {
           action: "terminal",
           pattern: rule.pattern,
         });
-        refresh();
+        broker.leaveToTerminal(input, callsign);
+        sweep(); // as below: mark the call seen before you can answer it
         return res.writeHead(200).end();
       }
     }
@@ -464,7 +465,7 @@ export async function startEngine(opts: EngineOptions = {}) {
   state.migrateToken();
 
   const watchers = watchDirs(air.roots(), scheduleRefresh);
-  // the poll finds new profiles/sessions, moves time-based states (holding after 60s, leaving the window), reads the
+  // the poll finds new profiles/sessions, moves time-based states (agy holding after 60s, leaving the window), reads the
   // keyboard idle time for auto-away, lets go of permission prompts the terminal already answered, and attaches to a new hubDir
   const poll = setInterval(async () => {
     if (closed) return;

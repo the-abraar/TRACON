@@ -56,7 +56,7 @@ function claudeLines({ id, cwd, start, gap = 4000, side = false, steps }) {
   return out;
 }
 
-// live sessions' last calls are recent: a call with no result for 60 s shows as holding (normalizer.ts HOLD_AFTER_MS)
+// live sessions' last calls are recent, so they stay on the radar (TRACON_WINDOW_MIN) while a clip is recorded
 const PROFILES = ["", "acme", "demo", "oss", "team"]; // ~/.claude, ~/.claude-acme, ...
 const profileDir = (p) => join(home, p ? `.claude-${p}` : ".claude");
 const projectDir = (p, cwd) => join(profileDir(p), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));

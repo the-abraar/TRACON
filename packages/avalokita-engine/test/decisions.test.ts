@@ -78,6 +78,29 @@ test("broker: hold, answer once, release, drop, and the sweep", () => {
   b.sweep(HOLD_MAX_MS + 1, () => true);
   assert.equal(b.answer({ id: old.id, kind: "question", answers: {} }), "gone", "expired before Claude Code's hook timeout");
 
+  // unanswered prompts only the terminal can answer keep the flight holding: an expired hold, and one a rule left there
+  b.hold(hook("Bash", { command: "ls" }, "PermissionRequest"), "permission", "CL-T", (r) => replies.push(r), 0);
+  waiting = true;
+  b.sweep(1, () => waiting);
+  b.sweep(HOLD_MAX_MS + 1, () => waiting);
+  b.leaveToTerminal(hook("Write", { file_path: "/x" }, "PermissionRequest"), "CL-R", HOLD_MAX_MS + 1);
+  assert.equal(b.list().length, 0);
+  b.sweep(3 * HOLD_MAX_MS, () => waiting);
+  assert.deepEqual([...b.holding()], ["CL-T", "CL-R"]);
+  waiting = false;
+  b.sweep(3 * HOLD_MAX_MS, () => waiting);
+  assert.equal(b.holding().size, 0);
+
+  // the call's transcript line came late, so no sweep saw it waiting: a turn that ended after the prompt lets it go
+  b.leaveToTerminal(hook("Write", { file_path: "/open" }, "PermissionRequest"), "CL-OPEN", 1000);
+  b.leaveToTerminal(hook("Write", { file_path: "/late" }, "PermissionRequest"), "CL-LATE", 1000);
+  b.hold(hook("Bash", { command: "ls" }, "PermissionRequest"), "permission", "CL-HELD", (r) => replies.push(r), 1000);
+  b.leaveToTerminal(hook("Write", { file_path: "/new" }, "PermissionRequest"), "CL-NEW", 5000);
+  b.sweep(6000, (_path, _tool, input) => input.file_path === "/open", (_path, since) => since <= 2000);
+  assert.deepEqual([...b.holding()], ["CL-OPEN", "CL-NEW"], "a call still open, and a prompt newer than the end of the turn, stay");
+  b.sweep(HOLD_MAX_MS + 5001, () => false);
+  assert.equal(b.holding().size, 0);
+
   const gone = b.hold(hook("Bash", { command: "ls" }, "PermissionRequest"), "permission", "CL-T", () => assert.fail("no reply to a closed request"));
   b.drop(gone.id);
   assert.equal(b.list().length, 0);
