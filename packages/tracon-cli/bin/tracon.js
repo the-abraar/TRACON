@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|add|done|move|answer|sync --due [--dry-run] | mcp
+// tracon [tui] | setup [--dry-run] | start [--no-open] | status | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--name N] [--rotate] | devices list|revoke <id> | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init|register|list|add|done|move|answer|sync --due [--dry-run] | mcp
 // (and `tracon hook pre-tool-use|permission-request` and `tracon hub capture|nudge`, which Claude Code hooks run)
 // (needs Node >= 23.6 unless you use the compiled binary: the engine is TypeScript run by Node's type stripping)
 import { execFileSync } from "node:child_process";
@@ -27,7 +27,7 @@ function die(code, msg, asJson = false) {
 
 const statusExit = (status) => (status === 404 ? EXIT.NOT_FOUND : status === 409 ? EXIT.WRONG_STATE : status === 403 ? EXIT.REFUSED : EXIT.ERROR);
 
-const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status [--json] | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--rotate] | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list [--json]|add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]|done <id> [--note N] [--json]|move <id> <lane> [--json]|answer <id> <text> [--device D] [--json]|sync --due [--dry-run] | mcp";
+const USAGE = "usage: tracon [tui] | setup [--dry-run] | start [--no-open] | status [--json] | doctor | weekly [--days N] [--log LOG.md] [--skip DIR]... | away auto|on|off | pair [--name N] [--rotate] | devices list|revoke <id> | hooks install|uninstall | secret rotate | service install|uninstall|status [--dry-run] | hub init [DIR]|register [DIR] [--cadence manual|exit|daily|weekly] [--name N]|list [--json]|add <lane> <title> [--project P] [--due D] [--urgent] [--id ID] [--after ID[,ID]] [--profile P] [--detail TEXT] [--json]|done <id> [--note N] [--json]|move <id> <lane> [--json]|answer <id> <text> [--device D] [--json]|sync --due [--dry-run] | mcp";
 const [cmd = "tui", ...flags] = process.argv.slice(2);
 const port = Number(process.env.TRACON_PORT ?? 4040);
 const remotePort = Number(process.env.TRACON_REMOTE_PORT ?? 4041);
@@ -198,19 +198,33 @@ if (cmd === "hook") {
   if (!r.mode) die(statusExit(res.status), `The engine refused: ${r.error}`);
   console.log(`away mode: ${r.mode} (${r.away ? "away: questions and plans wait for your devices" : "at the Mac: the terminal asks"})`);
 } else if (cmd === "pair") {
-  if (flags.some((f) => f !== "--rotate")) die(EXIT.USAGE, USAGE);
+  const rotate = flags.includes("--rotate");
+  const [opt, ...name] = flags.filter((f) => f !== "--rotate");
+  if (opt !== undefined && (opt !== "--name" || name.length !== 1 || !name[0].trim() || name[0].startsWith("--"))) die(EXIT.USAGE, USAGE);
   const status = tailscale("status", "--json");
   if (!status) die(EXIT.WRONG_STATE, "Tailscale is not installed or not running. Install it on this Mac and on each device (https://tailscale.com/download), sign in to the same tailnet, then run tracon pair again.");
   const st = await state();
-  const token = flags.includes("--rotate") || !st.token() ? st.rotateToken() : st.token();
-  if (flags.includes("--rotate")) console.log("New device token: every paired device has to pair again.");
+  if (st.token()) console.log("The running engine still uses the old shared token: restart it before you open this link.\n");
+  const token = rotate ? st.rotateToken(name[0]?.trim()) : st.addDevice(name[0]?.trim());
+  if (rotate) console.log("Every paired device was signed out and has to pair again, each with its own link.");
   const host = JSON.parse(status).Self?.DNSName?.replace(/\.$/, "");
   if (!(tailscale("serve", "status") ?? "").includes(`127.0.0.1:${remotePort}`))
     console.log(`Publish the engine to your tailnet (once; HTTPS, tailnet only):\n  tailscale serve --bg --https=443 http://127.0.0.1:${remotePort}\n`);
   const link = `https://${host}/#pair=${token}`;
-  console.log(`Open this on each device, then Share > Add to Home Screen (iPhone) or Install app (Android/desktop):\n  ${link}\n`);
+  console.log(`Open this on one device (run tracon pair again for the next one), then Share > Add to Home Screen (iPhone) or Install app (Android/desktop):\n  ${link}\n`);
   (await import("qrcode-terminal")).default.generate(link, { small: true });
-  console.log("Anyone with this link can answer your sessions' prompts. Rotate it with: tracon pair --rotate");
+  console.log("Anyone with this link can answer your sessions' prompts. Lost it or the device? tracon devices list, then tracon devices revoke <id>");
+} else if (cmd === "devices") {
+  const st = await state();
+  if (flags.length === 1 && flags[0] === "list") {
+    const devices = st.devices();
+    for (const d of devices) console.log(`${d.id.padEnd(8)}  paired ${d.createdAt.slice(0, 10)}  ${d.name}`);
+    if (!devices.length) console.log("No paired devices. Run: tracon pair");
+  } else if (flags.length === 2 && flags[0] === "revoke") {
+    const gone = st.revokeDevice(flags[1]);
+    if (!gone) die(EXIT.NOT_FOUND, `No paired device "${flags[1]}". See: tracon devices list`);
+    console.log(`Revoked ${gone.id} (${gone.name}): its token no longer works and it gets no more pushes.`);
+  } else die(EXIT.USAGE, USAGE);
 } else if (cmd === "hooks") {
   if (flags.length !== 1 || !["install", "uninstall"].includes(flags[0])) die(EXIT.USAGE, USAGE);
   const { claudeProfiles } = await import("../../avalokita-engine/src/scanners/claude.ts");
