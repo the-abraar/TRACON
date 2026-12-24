@@ -32,7 +32,7 @@ Setup is done, apart from push on the phone. Design and spike results: PLAN.md s
 - [x] Tailscale on the Mac and the iPhone 15.
 - [x] `tracon hooks install`: all 5 profiles, backups in `~/.config/tracon/backups`, and `ensure_caveman.py check` still ALL GOOD (it won't strip them). Undo with `tracon hooks uninstall`.
 - [x] Tailscale Serve enabled and running: `https://<mac>.<tailnet>.ts.net/` → `127.0.0.1:4041`. Turn it off with `tailscale serve --https=443 off`.
-- [x] `tracon pair`: the iPhone opened the link and sees the app. The token hasn't been rotated; rotate it with `tracon pair --rotate` if the link leaks.
+- [x] `tracon pair`: the iPhone opened the link and sees the app. If a link leaks or a phone is lost: `tracon devices list`, then `tracon devices revoke <id>`.
 
 ### Notes
 
@@ -40,7 +40,7 @@ Setup is done, apart from push on the phone. Design and spike results: PLAN.md s
 - **Who answers:** "AUTO" (the default) means you count as away after 3 minutes without keyboard or mouse input on the Mac. While you're away, questions and plans wait for your devices. Touch the Mac and they go straight back to the terminal dialog. You can also pin it with `tracon away on|off|auto` or the switch at the top of the app.
 - **Permission prompts** always appear in the inbox. The terminal shows its own dialog at the same time, and whichever answers first wins. If you answer at the terminal, the inbox entry clears a couple of seconds later.
 - **Safety net:** if TRACON isn't running, every prompt behaves exactly as it does today.
-- **Security:** only devices on your Tailscale network can reach it, and each one needs the token from `tracon pair`. The part Claude Code talks to is never reachable from outside the Mac.
+- **Security:** only devices on your Tailscale network can reach it, and each one needs its own token from `tracon pair`. The part Claude Code talks to is never reachable from outside the Mac.
 
 **What the test showed that changed the design:** Claude Code shows its permission dialog alongside the hook, and doesn't cancel the hook when you answer at the terminal. So the engine watches the session transcript to notice that, rather than waiting on the hook.
 

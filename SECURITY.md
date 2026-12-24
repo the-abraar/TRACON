@@ -14,7 +14,7 @@ TRACON runs as your own macOS user and trusts that user.
 
 - The engine reads `~/.claude*` and `~/.gemini` and never writes there. It writes only under `~/.config/tracon` (`TRACON_STATE`). Only `tracon hooks install|uninstall`, when you run it, edits each profile's `settings.json`, with a backup.
 - The engine listens on `127.0.0.1` only. State-changing requests need the local secret in `~/.config/tracon/secret` (mode 0600); the remote port needs a paired device token. See "Security" under Partner App in the README.
-- Out of scope: a program that already runs as your user. It can read the same transcripts, the local secret and the device token, so TRACON can't defend against it. Anyone holding a pairing link counts as you too; `tracon pair --rotate` revokes every device.
+- Out of scope: a program that already runs as your user. It can read the same transcripts, the local secret and the push keys, and pair a device of its own, so TRACON can't defend against it. Anyone holding a pairing link counts as you too; `tracon devices revoke <id>` cuts off one device, `tracon pair --rotate` all of them.
 
 ## Verifying a download
 

@@ -63,7 +63,7 @@ async function world(name, healthy) {
   write(plistPath(home), plist([process.execPath, prog, "start", "--no-open"], join(root, "log"), vars));
   if (healthy) {
     write(join(state, "secret"), SECRET + "\n");
-    write(join(state, "token"), TOKEN + "\n");
+    write(join(state, "devices.json"), JSON.stringify([{ id: "ab12cd34", name: "phone", hash: TOKEN, createdAt: "2026-12-24T00:00:00.000Z" }]));
     write(join(state, "subscriptions.json"), JSON.stringify([{ endpoint: ENDPOINT, keys: { auth: SECRET, p256dh: TOKEN } }]));
   }
 
@@ -83,6 +83,7 @@ test("doctor: a healthy setup is all ok and exits 0", { skip: !mac && "reads the
   for (const check of ["service", "plist env", "engine local", "engine remote", "engine code", "hooks ~/.claude", "hooks ~/.claude-a", "hooks ~/.claude-b", "secret", "pairing", "push", "tailscale", "tailscale serve", "usage ~/.claude-a", "tiers"])
     assert.match(r.line(check), /^ok /, check);
   assert.match(r.line("tiers"), /~\/\.claude-a=max, ~\/\.claude-b=team_100/);
+  assert.match(r.line("pairing"), /1 device/);
   assert.match(r.line("push"), /1 device/);
   assert.match(r.line("usage ~/.claude"), /^warn .*no mirror/);
   assert.match(r.line("hub sync"), /^warn .*no sync LaunchAgent/);

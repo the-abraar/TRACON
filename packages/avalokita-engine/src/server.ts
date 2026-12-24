@@ -3,14 +3,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import { Airspace } from "./airspace.ts";
 import { idleSeconds, isAway } from "./away.ts";
 import { decisionKind, Decisions, hookReply, type HookInput } from "./decisions.ts";
 import { readHubSnapshot, validateHubAnswer } from "./hub.ts";
 import { parseSubscription, Pusher } from "./push.ts";
 import { matchPermissionRule } from "./rules.ts";
-import { State } from "./state.ts";
+import { type Device, State } from "./state.ts";
 import { watchDirs, watchHubDir } from "./tailers/tailer.ts";
 import type { Answer, AwayMode, Snapshot } from "./types.ts";
 
@@ -63,7 +63,7 @@ export interface EngineOptions {
   uiFiles?: Record<string, string>;
   /** adds and removes accounts (POST /api/accounts, local listener only); without it the route answers 501 */
   accounts?: AccountsApi;
-  /** TRACON's own state dir (token, push keys); default ~/.config/tracon */
+  /** TRACON's own state dir (paired devices, push keys); default ~/.config/tracon */
   stateDir?: string;
   /** hub folder (`tracon hub init`); defaults to `state.hubDir()` */
   hubDir?: string;
@@ -144,6 +144,17 @@ export async function startEngine(opts: EngineOptions = {}) {
   // Each message is the whole airspace, so clients also learn when a flight leaves or a decision is answered elsewhere.
   let snapshot = "";
   const sockets: WebSocketServer[] = [];
+  /** the token hash each paired device's live socket was opened with */
+  const openedWith = new WeakMap<WebSocket, string>();
+  /** `tracon devices revoke` runs in another process, so every refresh (at least each poll) cuts sockets whose device is gone. */
+  const dropRevoked = () => {
+    const paired = new Set(state.devices().map((d) => d.hash));
+    for (const w of sockets)
+      for (const c of w.clients) {
+        const hash = openedWith.get(c);
+        if (hash !== undefined && !paired.has(hash)) c.terminate();
+      }
+  };
   let closed = false;
   let pending: NodeJS.Timeout | undefined;
   let watchedHubDir: string | undefined;
@@ -174,6 +185,7 @@ export async function startEngine(opts: EngineOptions = {}) {
   };
   const refresh = () => {
     if (closed) return;
+    dropRevoked();
     syncHubWatcher();
     const next = snap();
     if (next === snapshot) return;
@@ -252,7 +264,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     pushHeld();
   }
 
-  async function api(path: string, url: URL, req: IncomingMessage, res: ServerResponse, remote: boolean) {
+  async function api(path: string, url: URL, req: IncomingMessage, res: ServerResponse, remote: boolean, device?: Device) {
     const post = req.method === "POST";
     const hubJson = (status: number, body: unknown) => json(res, status, body, { "cache-control": "no-store" });
     if (path === "/api/flights") return res.writeHead(200, { "content-type": "application/json" }).end(snapshot);
@@ -322,7 +334,7 @@ export async function startEngine(opts: EngineOptions = {}) {
     if (path === "/api/push/subscribe") {
       const sub = parseSubscription(body);
       if (!sub) return json(res, 400, { error: "bad subscription" });
-      pusher.subscribe(sub);
+      pusher.subscribe(sub, device?.id);
       return json(res, 200, { ok: true });
     }
     return json(res, 404, { error: "not found" });
@@ -369,12 +381,13 @@ export async function startEngine(opts: EngineOptions = {}) {
     }
     if (path.startsWith("/hook/")) return json(res, 404, { error: "not found: the hooks moved to the engine's socket; run tracon hooks install" });
     if (path.startsWith("/api/")) {
-      if (remote && !state.tokenOk(req.headers.authorization?.replace(/^Bearer /, ""))) return json(res, 401, { error: "pair this device: tracon pair" });
+      const device = remote ? state.deviceFor(req.headers.authorization?.replace(/^Bearer /, "")) : undefined;
+      if (remote && !device) return json(res, 401, { error: "pair this device: tracon pair" });
       // a stolen device token must not edit ~/.zshrc or delete folders: accounts change from this Mac only
       if (remote && path === "/api/accounts") return json(res, 403, { error: "accounts can only be changed from the Mac" });
       if (!remote && req.method === "POST" && req.headers.origin && !LOCAL_ORIGIN.test(req.headers.origin)) return json(res, 403, { error: "foreign origin" });
       if (!remote && req.method === "POST" && !localOk(req)) return json(res, 403, { error: "missing or wrong local secret" });
-      return api(path, url, req, res, remote);
+      return api(path, url, req, res, remote, device);
     }
     let file = opts.uiFiles ? (opts.uiFiles[path] ?? opts.uiFiles["/index.html"]) : resolve(uiDist, "." + path);
     if (!opts.uiFiles && (!file.startsWith(uiDist + sep) || !existsSync(file) || statSync(file).isDirectory())) file = join(uiDist, "index.html");
@@ -411,21 +424,28 @@ export async function startEngine(opts: EngineOptions = {}) {
     servers.push(server);
     return server;
   };
+  const socketDevice = (req: IncomingMessage) =>
+    offered(req).map((p) => state.deviceFor(p)).find(Boolean) ??
+    // shortcut: decks cached before the subprotocol still send ?t=<token>; drop this in the next release
+    state.deviceFor(new URL(req.url ?? "/", "http://x").searchParams.get("t") ?? undefined);
   // the WebSocket server attaches after the bind: before it, ws re-emits a bind error where nothing catches it
   const web = async (remote: boolean, p: number) => {
     const server = await bind(remote ? "remote" : "local", p);
     const verifyClient = remote
-      ? ({ req }: { req: IncomingMessage }) =>
-          hostOk(true, req.headers.host) &&
-          (offered(req).some((p) => state.tokenOk(p)) ||
-            // shortcut: decks cached before the subprotocol still send ?t=<token>; drop this in the next release
-            state.tokenOk(new URL(req.url ?? "/", "http://x").searchParams.get("t") ?? undefined))
+      ? ({ req }: { req: IncomingMessage }) => hostOk(true, req.headers.host) && !!socketDevice(req)
       : ({ origin, req }: { origin?: string; req: IncomingMessage }) =>
           hostOk(false, req.headers.host) && (!origin || LOCAL_ORIGIN.test(origin)) && offered(req).some((p) => state.secretOk(p));
     // echo the fixed name, never the credential; a browser drops a socket whose offered protocols got no echo
     const handleProtocols = (protocols: Set<string>) => (protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false);
     const wss = new WebSocketServer({ server, path: "/ws", verifyClient, handleProtocols });
-    wss.on("connection", (ws) => ws.send(snapshot));
+    wss.on("connection", (ws, req) => {
+      if (remote) {
+        const device = socketDevice(req);
+        if (!device) return ws.terminate(); // revoked since verifyClient
+        openedWith.set(ws, device.hash);
+      }
+      ws.send(snapshot);
+    });
     sockets.push(wss);
     return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   };
@@ -439,6 +459,9 @@ export async function startEngine(opts: EngineOptions = {}) {
     for (const s of servers) s.close();
     throw e;
   }
+
+  // phones paired with the old shared token stay paired; only now, when no other (maybe older) engine runs on this state dir
+  state.migrateToken();
 
   const watchers = watchDirs(air.roots(), scheduleRefresh);
   // the poll finds new profiles/sessions, moves time-based states (holding after 60s, leaving the window), reads the
