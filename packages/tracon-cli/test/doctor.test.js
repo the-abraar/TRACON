@@ -61,9 +61,9 @@ async function world(name, healthy) {
     TRACON_QUOTA: `A=${mirror}`,
   };
   write(plistPath(home), plist([process.execPath, prog, "start", "--no-open"], join(root, "log"), vars));
+  write(join(state, "devices.json"), JSON.stringify([{ id: "ab12cd34", name: "phone", hash: TOKEN, createdAt: "2026-12-24T00:00:00.000Z" }]));
   if (healthy) {
     write(join(state, "secret"), SECRET + "\n");
-    write(join(state, "devices.json"), JSON.stringify([{ id: "ab12cd34", name: "phone", hash: TOKEN, createdAt: "2026-12-24T00:00:00.000Z" }]));
     write(join(state, "subscriptions.json"), JSON.stringify([{ endpoint: ENDPOINT, keys: { auth: SECRET, p256dh: TOKEN } }]));
   }
 
@@ -102,7 +102,6 @@ test("doctor: each broken part gets a FAIL line saying what to do, and exit 1", 
     "hooks ~/.claude-a": /old HTTP hook.*tracon hooks install/,
     "hooks ~/.claude-b": /\/gone\/node, which does not exist/,
     secret: /missing/,
-    pairing: /tracon pair/,
     push: /no device subscribed/,
     tailscale: /Stopped/,
     "tailscale serve": /tailscale serve --bg/,
@@ -182,6 +181,8 @@ test("doctor plugin check: ok when enabled with installPath, warn when uninstall
     tailscale: () => undefined,
   });
   const line = (check) => lines.find((l) => l.slice(5).startsWith(`${check}:`)) ?? `(no ${check} line)`;
+  // no paired device: phone access is optional, so none of its lines fail
+  for (const check of ["pairing", "push", "tailscale", "tailscale serve"]) assert.match(line(check), /^warn .*optional \(phone access\)/, check);
   assert.match(line("plugin ~/.claude"), /^warn .*not installed: run tracon setup/);
   assert.match(line("plugin ~/.claude-a"), /^ok .*tracon@tracon installed/);
   assert.match(line("plugin ~/.claude-b"), /^FAIL .*tracon@tracon enabled\/recorded but missing installPath/);

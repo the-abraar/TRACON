@@ -282,8 +282,10 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   } catch {
     /* none yet */
   }
-  say(paired ? "ok" : "FAIL", "pairing", paired ? `${paired} device(s): tracon devices list` : "no paired device: run tracon pair");
-  say(subs ? "ok" : "FAIL", "push", subs ? `${subs} device(s) subscribed` : "no device subscribed: open the paired app and allow notifications");
+  // phone access is optional: its parts are broken only once a device is paired
+  const phoneBad = paired ? "FAIL" : "warn", optional = paired ? "" : "optional (phone access): ";
+  say(paired ? "ok" : "warn", "pairing", paired ? `${paired} device(s): tracon devices list` : `${optional}no paired device: run tracon pair`);
+  say(subs ? "ok" : phoneBad, "push", subs ? `${subs} device(s) subscribed` : `${optional}no device subscribed: open the paired app and allow notifications`);
   const hubFile = join(dir, "hub.json");
   let hubJson;
   let hubJsonError = false;
@@ -328,9 +330,9 @@ export async function doctor({ home, env, uid, run, tailscale, here, now = Date.
   } catch {
     /* not installed or not answering */
   }
-  say(backend === "Running" ? "ok" : "FAIL", "tailscale", backend === "Running" ? "running" : ts === undefined ? "not installed or not running" : `state ${backend ?? "unknown"}: open Tailscale and sign in`);
+  say(backend === "Running" ? "ok" : phoneBad, "tailscale", backend === "Running" ? "running" : optional + (ts === undefined ? "not installed or not running" : `state ${backend ?? "unknown"}: open Tailscale and sign in`));
   const served = (tailscale("serve", "status") ?? "").includes(`127.0.0.1:${remote}`);
-  say(served ? "ok" : "FAIL", "tailscale serve", served ? `publishes 127.0.0.1:${remote}` : `not publishing 127.0.0.1:${remote}: tailscale serve --bg --https=443 http://127.0.0.1:${remote}`);
+  say(served ? "ok" : phoneBad, "tailscale serve", served ? `publishes 127.0.0.1:${remote}` : `${optional}not publishing 127.0.0.1:${remote}: tailscale serve --bg --https=443 http://127.0.0.1:${remote}`);
 
   // usage mirrors (TRACON_QUOTA) and plans (TRACON_TIERS)
   const mirrors = parseQuotaFiles(cfg.TRACON_QUOTA);
