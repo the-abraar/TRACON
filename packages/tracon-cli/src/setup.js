@@ -163,6 +163,10 @@ export async function setup({
   }
 
   say(stdout, "Note: Session capture (SessionEnd) and nudges (SessionStart) are free (0 tokens). Automatic hub sync cadences (exit, daily, weekly) spend your tokens; manual is the default.");
-  say(stdout, "Next step: Run /tracon:setup in Claude Code");
+  // the compiled binary embeds the deck (TRACON_UI_FILES); a checkout has to build it
+  if (!globalThis.TRACON_UI_FILES && !existsSync(join(repoRoot, "packages", "tracon-ui", "dist", "index.html"))) {
+    say(stdout, "Warning: the Flight Deck is not built, so the engine has no page to serve. Run in the checkout: npm run build -w tracon-ui");
+  }
+  say(stdout, profiles.length ? "Next step: Run /tracon:setup in Claude Code" : "Next step: start Claude Code once, then run tracon setup again");
   return { profiles: dirs, marketplace: source };
 }

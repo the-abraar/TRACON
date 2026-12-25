@@ -112,11 +112,11 @@ if (cmd === "hook") {
   process.stdout.write(out);
 } else if (cmd === "setup") {
   if (flags.some((f) => f !== "--dry-run")) die(EXIT.USAGE, USAGE);
-  const { setup } = await import("../src/setup.js");
   try {
+    const { setup } = await import("../src/setup.js");
     await setup({ home: homedir(), env: process.env, dryRun: flags.includes("--dry-run"), program: await self() });
   } catch (e) {
-    if (!e?.reported) console.error(`tracon setup: ${e.message}`);
+    if (!e?.reported) console.error(`tracon setup: ${e?.code === "ERR_MODULE_NOT_FOUND" ? "dependencies missing: run npm ci in the checkout" : e.message}`);
     process.exit(EXIT.ERROR);
   }
 } else if (cmd === "start") {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -170,12 +170,15 @@ test("setup omits empty --config options, handles 0 profiles, and fails loudly w
     stateDir: join(tmp, "empty-state"),
     rotateSecret: () => "x",
     platform: "linux",
+    repoRoot: join(tmp, "no-ui-build"),
     stdout: out0,
     stderr: err0,
   });
   assert.match(out0.text(), /No Claude Code profiles/);
   assert.match(out0.text(), /macOS only/);
-  assert.match(out0.text(), /Run \/tracon:setup in Claude Code/);
+  assert.match(out0.text(), /Next step: start Claude Code once, then run tracon setup again/);
+  assert.doesNotMatch(out0.text(), /\/tracon:setup/, "the plugin was not installed");
+  assert.match(out0.text(), /Flight Deck is not built.*npm run build -w tracon-ui/);
 
   // Compiled binary single-arg program + missing TRACON_STATE omits tracon_entry and tracon_state
   const binHome = join(tmp, "bin-home");
@@ -388,7 +391,18 @@ test("plugin/scripts/tracon-run works with stripped PATH across explicit, local 
     env: { PATH: "/usr/bin:/bin", TRACON_RUN_FALLBACK_DIRS: "" },
   });
   assert.equal(failMcp.status, 1);
-  assert.match(failMcp.stderr, /tracon binary not found/);
+  assert.match(failMcp.stderr, /tracon binary not found.*brew install the-abraar\/tap\/tracon/);
+});
+
+test("tracon setup from a checkout without node_modules says to run npm ci and exits 1", () => {
+  const checkout = join(tmp, "no-deps");
+  for (const p of ["avalokita-engine", "tracon-cli"])
+    cpSync(join(REPO_ROOT, "packages", p), join(checkout, "packages", p), { recursive: true, filter: (f) => !f.includes("node_modules") });
+  const r = spawnSync(process.execPath, [join(checkout, "packages", "tracon-cli", "bin", "tracon.js"), "setup", "--dry-run"], {
+    encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin", HOME: join(tmp, "no-deps-home"), TRACON_STATE: join(tmp, "no-deps-state") },
+  });
+  assert.deepEqual([r.status, r.stderr], [1, "tracon setup: dependencies missing: run npm ci in the checkout\n"]);
 });
 
 test("plugin manifest, marketplace, hooks.json, .mcp.json, and README structure checks", () => {

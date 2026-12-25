@@ -320,9 +320,10 @@ The local secret lives in two places: `~/.config/tracon/secret` and the deck pag
   ```
 - **From source:**
   ```bash
+  npm ci && npm run build -w tracon-ui
   node packages/tracon-cli/bin/tracon.js setup [--dry-run]
   ```
-- **Plugin only (inside Claude Code):**
+- **Plugin only:** it needs the `tracon` command, so run `brew install the-abraar/tap/tracon` first, then inside Claude Code:
   ```text
   /plugin install tracon --marketplace the-abraar/TRACON
   ```

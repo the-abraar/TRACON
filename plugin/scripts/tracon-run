@@ -88,5 +88,5 @@ if [ "$fail_open" = 1 ]; then
   exit 0
 fi
 
-printf '%s\n' "tracon-run: tracon binary not found; run 'tracon setup' or configure tracon_bin" >&2
+printf '%s\n' "tracon-run: tracon binary not found; install it with 'brew install the-abraar/tap/tracon', then run 'tracon setup' (or configure tracon_bin)" >&2
 exit 1

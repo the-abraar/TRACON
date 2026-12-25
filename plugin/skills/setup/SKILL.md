@@ -6,6 +6,10 @@ disable-model-invocation: true
 
 Set up TRACON Hub and verify the local TRACON installation.
 
+## 0. Check that the `tracon` command exists
+
+Run `command -v tracon`. If it prints nothing, stop here: tell the user to install the CLI with `brew install the-abraar/tap/tracon` (or, from a source checkout, `npm link` in `packages/tracon-cli`), then run `/tracon:setup` again.
+
 ## 1. Choose and initialize the hub folder
 
 Ask the user where the hub folder should live (default `~/tracon-hub`). Resolve any leading `~` to the user's home directory, then run:
@@ -29,5 +33,5 @@ Summarize the hub layout and sync model for the user:
 
 Run `tracon doctor` (prints `ok`, `warn`, and `FAIL` lines; exits 1 if any check fails) and inspect every line.
 
-- Report every `FAIL` and `warn` line verbatim with its suggested fix.
+- Report every `FAIL` and `warn` line verbatim with its suggested fix. Lines marked `optional` (phone access) are not problems.
 - Tell the user the next step: run `/tracon:housekeeping` inside any project folder they want to track.
