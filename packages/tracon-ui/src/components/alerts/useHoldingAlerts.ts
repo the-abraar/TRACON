@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FlightPacket, FlightState } from "../../../../avalokita-engine/src/types.ts";
-import { newlyHolding } from "./holding.ts";
+import { newlyHolding, notifyHolding } from "./holding.ts";
 
 const KEY = "tracon.alerts";
 let audio: AudioContext | undefined;
@@ -58,12 +58,7 @@ export function useHoldingAlerts(flights: FlightPacket[]) {
     if (!enabled || fresh.length === 0) return;
     for (const f of fresh) last.current.set(f.flightCallsign, now);
     chime();
-    if (canNotify() && Notification.permission === "granted")
-      for (const f of fresh)
-        new Notification(`${f.flightCallsign} is holding`, {
-          body: `${f.cwd || f.runtime}${f.activeTool ? ` · ${f.activeTool.name}` : ""} is waiting on you`,
-          tag: f.flightCallsign,
-        });
+    notifyHolding(fresh);
   }, [flights, enabled]);
 
   const toggle = () => {

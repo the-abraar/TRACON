@@ -15,7 +15,8 @@ export async function pushStatus(): Promise<PushStatus> {
 /** Asks for notification permission and registers this device for the engine's web push. On iOS it works only from the Home Screen app. */
 export async function enablePush(): Promise<PushStatus> {
   if (!supported()) return "unsupported";
-  if ((await Notification.requestPermission()) !== "granted") return "blocked";
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") return permission === "denied" ? "blocked" : "off"; // "default": the prompt was closed, so it can be asked again
   const reg = await navigator.serviceWorker.ready;
   const { key } = (await (await api("/api/push/key")).json()) as { key: string };
   const applicationServerKey = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Account, Decision, FlightPacket, HubItem, HubSnapshot, RuleAnswer, TraceNode } from "../../avalokita-engine/src/types.ts";
-import { ALERT_COOLDOWN_MS, newlyHolding } from "../src/components/alerts/holding.ts";
+import { ALERT_COOLDOWN_MS, newlyHolding, notifyHolding } from "../src/components/alerts/holding.ts";
 import { buildHubLanes, hubAttentionCount, hubPanelMode, isOverdue, isUrgentItem } from "../src/components/hub/hubLanes.ts";
 import { COL_W, MIN_GROUP, ROW_H, duration, layoutTrace } from "../src/components/radar/layout.ts";
+import { enablePush } from "../src/lib/push.ts";
 import { gap, sortAccounts } from "../src/components/fleet/sortAccounts.ts";
 
 test("layoutTrace: a column per turn, children stacked, sideways turn edges", () => {
@@ -397,4 +398,36 @@ test("HubView & FleetBar SSR: unconfigured state, live vs queued decision badges
   } finally {
     await vite.close();
   }
+});
+
+/** Stands in for browser globals during one test. */
+const withGlobals = async (globals: Record<string, unknown>, run: () => unknown) => {
+  const old = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  try {
+    await run();
+  } finally {
+    for (const [k, d] of old) d ? Object.defineProperty(globalThis, k, d) : Reflect.deleteProperty(globalThis, k);
+  }
+};
+
+test("notifyHolding: a browser that refuses `new Notification` (Chrome on Android) does not throw", async () => {
+  let tried = 0;
+  class Notification {
+    static permission = "granted";
+    constructor() {
+      tried++;
+      throw new TypeError("Illegal constructor");
+    }
+  }
+  await withGlobals({ Notification }, () => notifyHolding([{ flightCallsign: "BIZ-1", cwd: "/x", runtime: "claude" } as unknown as FlightPacket]));
+  assert.equal(tried, 1);
+});
+
+test("enablePush: closing the permission prompt leaves push off, only a refusal blocks it", async () => {
+  for (const [answer, want] of [["default", "off"], ["denied", "blocked"]])
+    await withGlobals(
+      { navigator: { serviceWorker: {} }, window: { PushManager: class {} }, Notification: { requestPermission: async () => answer } },
+      async () => assert.equal(await enablePush(), want),
+    );
 });
