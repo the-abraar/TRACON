@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -11,7 +11,7 @@ import { State } from "../../avalokita-engine/src/state.ts";
 const CLI = fileURLToPath(new URL("../bin/tracon.js", import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), "tracon-devices-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
-writeFileSync(join(tmp, "tailscale"), `#!/bin/sh\n[ "$1" = status ] && echo '{"Self":{"DNSName":"mac.tail0.ts.net."}}'\nexit 0\n`);
+writeFileSync(join(tmp, "tailscale"), `#!/bin/sh\n[ "$1" = status ] && echo '{"BackendState":"Running","Self":{"DNSName":"mac.tail0.ts.net."}}'\nexit 0\n`);
 chmodSync(join(tmp, "tailscale"), 0o755);
 const stateDir = join(tmp, "state");
 const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { PATH: `${tmp}:${process.env.PATH}`, HOME: tmp, TRACON_STATE: stateDir } });
@@ -45,6 +45,22 @@ test("pair makes one token per device; devices lists and revokes them", () => {
   for (const bad of [["pair", "--name"], ["pair", "--name", " "], ["pair", "--name", "--rotate"], ["pair", "phone"], ["devices"], ["devices", "revoke"], ["devices", "list", "x"]])
     assert.equal(run(...bad).status, 2, bad.join(" "));
   assert.equal(readFileSync(join(stateDir, "devices.json"), "utf8"), before);
+});
+
+test("pair with Tailscale signed out prints no link and leaves the paired devices alone", () => {
+  const phone = pair("--name", "phone");
+  const before = readFileSync(join(stateDir, "devices.json"), "utf8");
+  const signedOut = join(tmp, "signed-out");
+  mkdirSync(signedOut);
+  writeFileSync(join(signedOut, "tailscale"), `#!/bin/sh\necho '{"BackendState":"NeedsLogin","Self":{"DNSName":""}}'\n`);
+  chmodSync(join(signedOut, "tailscale"), 0o755);
+  for (const args of [["pair"], ["pair", "--rotate"]]) {
+    const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { PATH: `${signedOut}:${process.env.PATH}`, HOME: tmp, TRACON_STATE: stateDir } });
+    assert.deepEqual([r.status, r.stdout], [4, ""]);
+    assert.match(r.stderr, /Open Tailscale and sign in, then run tracon pair again/);
+  }
+  assert.equal(readFileSync(join(stateDir, "devices.json"), "utf8"), before);
+  assert.ok(new State(stateDir).deviceFor(phone));
 });
 
 test("pair warns while the engine still has to migrate the old shared token", () => {

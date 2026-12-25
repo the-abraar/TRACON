@@ -203,11 +203,14 @@ if (cmd === "hook") {
   if (opt !== undefined && (opt !== "--name" || name.length !== 1 || !name[0].trim() || name[0].startsWith("--"))) die(EXIT.USAGE, USAGE);
   const status = tailscale("status", "--json");
   if (!status) die(EXIT.WRONG_STATE, "Tailscale is not installed or not running. Install it on this Mac and on each device (https://tailscale.com/download), sign in to the same tailnet, then run tracon pair again.");
+  const { BackendState, Self } = JSON.parse(status);
+  const host = Self?.DNSName?.replace(/\.$/, "");
+  // before any token is made: signed out, the link would have no host, and --rotate would sign every device out for nothing
+  if (BackendState !== "Running" || !host) die(EXIT.WRONG_STATE, "Open Tailscale and sign in, then run tracon pair again.");
   const st = await state();
   if (st.token()) console.log("The running engine still uses the old shared token: restart it before you open this link.\n");
   const token = rotate ? st.rotateToken(name[0]?.trim()) : st.addDevice(name[0]?.trim());
   if (rotate) console.log("Every paired device was signed out and has to pair again, each with its own link.");
-  const host = JSON.parse(status).Self?.DNSName?.replace(/\.$/, "");
   if (!(tailscale("serve", "status") ?? "").includes(`127.0.0.1:${remotePort}`))
     console.log(`Publish the engine to your tailnet (once; HTTPS, tailnet only):\n  tailscale serve --bg --https=443 http://127.0.0.1:${remotePort}\n`);
   const link = `https://${host}/#pair=${token}`;
